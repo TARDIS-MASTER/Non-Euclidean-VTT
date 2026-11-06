@@ -1,0 +1,151 @@
+"""
+Map.py, the controller for the matrix based grid.
+
+The format is a 16x16 matrix,
+"""
+__author__ = "Joshua Martin"
+
+from math import trunc
+from operator import truediv
+
+import numpy as np
+import json
+
+from numpy.ma.core import empty, floor
+
+chunksize = 16
+
+# Terrain designations
+walkable, wall, diff, void, water = 0, 1, 2, 255, 3
+
+blocked = [wall, void, water]
+#Edge designations
+
+none, ewall, door, window = 0, 1, 2, 3
+
+
+DIRECTIONS = {
+    "N": (0, -1),
+    "S": (0, 1),
+    "W": (-1, 0),
+    "E": (1, 0),
+}
+
+
+class Map:
+    def __init__(self):
+        # (chunk_x, chunk_y) -> {"terrain": array, "north": array, "west": array}
+        self.chunks = {}
+    # ---- co ordinates ----
+    @staticmethod
+    def split(x, y):
+        return (x // chunksize, y // chunksize), (x % chunksize, y % chunksize)
+
+    def _new_chunk(self):
+        return {
+            "terrain": np.full((chunksize, chunksize), void, dtype=np.uint8),
+            "north": np.zeros((chunksize, chunksize), dtype=np.uint8),
+            "west": np.zeros((chunksize, chunksize), dtype=np.uint8),
+        }
+    # ---- terrain -----
+    def get_cell(self,x,y):
+        (cx, cy), (lx, ly) = self.split(x,y)
+        chunk = self.chunks.get((cx, cy))
+        if chunk is None:
+            return void
+        return int(chunk["terrain"][ly,lx])
+
+    def set_cell(self,x,y,val):
+        (cx, cy), (lx, ly) = self.split(x,y)
+        if (cx, cy) not in self.chunks:
+            self.chunks[(cx, cy)] = self._new_chunk()
+        self.chunks[(cx, cy)]["terrain"][ly,lx] = val
+
+    # --- edges ---
+    # layer is "north" or "west": the edge at the top or left side of the cell (x,y)
+    def get_edge(self, layer, x,y):
+        (cx, cy), (lx, ly) = self.split(x,y)
+        chunk = self.chunks.get((cx, cy))
+        if chunk is None:
+            return open
+        return int(chunk[layer][ly,lx])
+
+    def set_edge(self,layer,x,y,val):
+        (cx, cy), (lx, ly) = self.split(x,y)
+        if (cx, cy) not in self.chunks:
+            self.chunks[(cx, cy)] = self._new_chunk()
+        self.chunks[(cx, cy)][layer][ly,lx] = val
+
+    def edge_of(self,x,y,side):
+        """Edge value on the given side of a cell (x,y). reads one stored copy."""
+        if side == "N":
+            return self.get_edge("north", x,y)
+        if side == "W":
+            return self.get_edge("west", x,y)
+        if side == "S":
+            return self.get_edge("north", x,y+1)
+        if side == "E":
+            return self.get_edge("west", x+1,y)
+
+    def set_wall(self,x,y, side, value=ewall):
+        if side == "N":
+            self.set_edge("north", x,y,value)
+        if side == "W":
+            self.set_edge("west", x,y,value)
+        if side == "S":
+            self.set_edge("north", x,y+1, value)
+        if side == "E":
+            self.set_edge("west", x+1,y, value)
+
+    # ---- the following function is used by everything else -----
+    def is_blocked(self,x,y,side):
+        dx, dy = DIRECTIONS[side]
+        tx, ty = x+dx, y+dy
+        target = self.get_cell(tx, ty)
+        if target in blocked:
+            return True # void water and wall cells blocked
+        return self.edge_of(x,y,side) == ewall
+
+    #--- saving ---
+    def save(self, filename):
+        data = {}
+        for (cx, cy), chunk in self.chunks.items():
+            empty = (
+            (chunk["terrain"] == void).all()
+            and not chunk["north"].any()
+            and not chunk["west"].any()
+            )
+            if empty:
+                continue # dont save empty chunks, waste of space
+            data[f"{cx},{cy}"] = {k: v.tolist() for k, v in chunk.items()}
+        with open(filename,"w") as f:
+            json.dump({"chunks": data}, f)
+
+    def load(self, filename):
+        with open(filename) as f:
+            data = json.load(f)["chunks"]
+            self.chunks = {}
+            for key, chunk in data.items():
+                cx,cy = (int(n) for n in key.split(","))
+                self.chunks[(cx, cy)] = {
+                    k: np.array(v, dtype=np.uint8) for k, v in chunk.items()
+                }
+
+
+if __name__ == "__main__":
+    m = Map()
+
+    for y in range(4):
+        for x in range(14, 20):
+            m.set_cell(x,y, walkable)
+
+    m.set_wall(16, 1, "E")
+
+    print(m.is_blocked(15, 1, "E"))          # False: open floor
+    print(m.is_blocked(16, 1, "E"))          # True: the wall
+    print(m.is_blocked(17, 1, "W"))          # True: same wall from the other side
+    print(m.is_blocked(14, 0, "N"))          # True: void above the room
+    print(len(m.chunks), "chunks")
+
+
+    m.save("test_map.json")
