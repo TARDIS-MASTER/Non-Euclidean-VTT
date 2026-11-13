@@ -13,16 +13,22 @@ import json
 
 from numpy.ma.core import empty, floor
 
+from helpers import shadow_quad, grid_to_screen
+import pygame
+
 chunksize = 16
 
 # Terrain designations
 walkable, wall, diff, void, water = 0, 1, 2, 255, 3
 
 blocked = [wall, void, water]
+visionblocking = [wall, void]
 #Edge designations
 
-none, ewall, door, window = 0, 1, 2, 3
+none, ewall, edoor, edooropen, window = 0, 1, 2, 3, 4
 
+blockededge = [ewall, edoor, window]
+visionblockingedge = [ewall, edoor]
 
 DIRECTIONS = {
     "N": (0, -1),
@@ -67,7 +73,7 @@ class Map:
         (cx, cy), (lx, ly) = self.split(x,y)
         chunk = self.chunks.get((cx, cy))
         if chunk is None:
-            return open
+            return none
         return int(chunk[layer][ly,lx])
 
     def set_edge(self,layer,x,y,val):
@@ -104,8 +110,54 @@ class Map:
         target = self.get_cell(tx, ty)
         if target in blocked:
             return True # void water and wall cells blocked
-        return self.edge_of(x,y,side) == ewall
+        return self.edge_of(x,y,side) in blockededge
 
+    # ---- FOV math----
+    def get_cellCenter(self, x, y):
+        return (x + 0.5, y + 0.5)
+
+    def get_cellCorner(self, x, y):
+        return [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)]
+
+    def isSightBlocked(self,x,y):
+        return self.get_cell(x,y) in visionblocking
+
+    def shadowblockers(self,vx,vy,radius):
+        """Sight blockers within `radius` cells of cell (vx, vy).
+         Returns (cells, segments):
+           cells    - list of (x, y) sight-blocking cells that touch see-through space
+           segments - list of ((x1, y1), (x2, y2)) opaque edge walls, in grid units
+         """
+        cells = []
+        segments = []
+        for y in range(vy-radius, vy+radius+1):
+            for x in range(vx-radius, vx+radius+1):
+                if (x,y) == (vx,vy):
+                    continue
+
+                if self.isSightBlocked(x,y):
+                    #skip cells buried in walls
+                    exposed = any(
+                        not self.isSightBlocked(x+dx,y+dy) for dx,dy in ((1,0),(-1,0),(0,1),(0,-1))
+                    )
+                    if exposed:
+                        cells.append((x,y))
+                else:
+                    # edge walls only matter between two see-through cells;
+                    # next to a blocking cell, that cell already casts the shadow
+                    if (self.get_edge("north",x,y) in blockededge and not self.isSightBlocked(x,y-1)):
+                        segments.append(((x,y),(x+1,y)))
+                    if (self.get_edge("west",x,y) in visionblockingedge and not self.isSightBlocked(x-1,y)):
+                        segments.append(((x, y), (x, y + 1)))
+
+
+        return cells, segments
+
+
+
+
+
+        #horizontal edges,
     #--- saving ---
     def save(self, filename):
         data = {}
