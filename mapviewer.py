@@ -126,6 +126,8 @@ def main():
     show_chunks = True
     show_shadows = True
     running = True
+    dragging = False
+
 
     while running:
         for event in pygame.event.get():
@@ -151,7 +153,16 @@ def main():
                           f"E={m.edge_of(x, y, 'E')} W={m.edge_of(x, y, 'W')}")
                 elif event.button == 3:  # right click: move the token
                     token = [int(x), int(y)]
-
+                elif event.button == 2:
+                    dragging = True
+            elif event.type == pygame.MOUSEBUTTONUP:
+                if event.button == 2:
+                    dragging = False
+            elif event.type == pygame.MOUSEMOTION:
+                    if dragging:
+                        rel_x, rel_y = event.rel
+                        cam_x -= rel_x
+                        cam_y -= rel_y
 
         keys = pygame.key.get_pressed()
         speed = 8
