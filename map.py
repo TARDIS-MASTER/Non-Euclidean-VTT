@@ -7,13 +7,15 @@ __author__ = "Joshua Martin"
 
 from math import trunc
 from operator import truediv
+from os import name
 
 import numpy as np
 import json
+import os
 
 from numpy.ma.core import empty, floor
 
-from helpers import shadow_quad, grid_to_screen
+from helpers import *
 import pygame
 
 chunksize = 16
@@ -42,6 +44,7 @@ class Map:
     def __init__(self):
         # (chunk_x, chunk_y) -> {"terrain": array, "north": array, "west": array}
         self.chunks = {}
+        self.version = 0
     # ---- co ordinates ----
     @staticmethod
     def split(x, y):
@@ -66,6 +69,7 @@ class Map:
         if (cx, cy) not in self.chunks:
             self.chunks[(cx, cy)] = self._new_chunk()
         self.chunks[(cx, cy)]["terrain"][ly,lx] = val
+        self.version += 1
 
     # --- edges ---
     # layer is "north" or "west": the edge at the top or left side of the cell (x,y)
@@ -81,6 +85,7 @@ class Map:
         if (cx, cy) not in self.chunks:
             self.chunks[(cx, cy)] = self._new_chunk()
         self.chunks[(cx, cy)][layer][ly,lx] = val
+        self.version += 1
 
     def edge_of(self,x,y,side):
         """Edge value on the given side of a cell (x,y). reads one stored copy."""
@@ -145,11 +150,13 @@ class Map:
                 else:
                     # edge walls only matter between two see-through cells;
                     # next to a blocking cell, that cell already casts the shadow
-                    if (self.get_edge("north",x,y) in blockededge and not self.isSightBlocked(x,y-1)):
-                        segments.append(((x,y),(x+1,y)))
-                    if (self.get_edge("west",x,y) in visionblockingedge and not self.isSightBlocked(x-1,y)):
-                        segments.append(((x, y), (x, y + 1)))
+                    edge = self.get_edge("north", x, y)
+                    if edge in visionblockingedge and not self.isSightBlocked(x, y - 1):
+                        segments.append(((x, y), (x + 1, y), edge))
 
+                    edge = self.get_edge("west", x, y)
+                    if edge in visionblockingedge and not self.isSightBlocked(x - 1, y):
+                        segments.append(((x, y), (x, y + 1), edge))
 
         return cells, segments
 
@@ -157,7 +164,15 @@ class Map:
 
 
 
-        #horizontal edges,
+    # pathfinding
+    def findpath(self,start,end):
+        sx, sy = start
+        ex, ey = end
+        path = []
+
+
+
+
     #--- saving ---
     def save(self, filename):
         data = {}
@@ -170,10 +185,12 @@ class Map:
             if empty:
                 continue # dont save empty chunks, waste of space
             data[f"{cx},{cy}"] = {k: v.tolist() for k, v in chunk.items()}
-        with open(filename,"w") as f:
-            json.dump({"chunks": data}, f)
+        writeJsonAtomically(filename, {"chunks": data})
+
 
     def load(self, filename):
+
+        print("loading", filename)
         with open(filename) as f:
             data = json.load(f)["chunks"]
             self.chunks = {}
@@ -182,6 +199,10 @@ class Map:
                 self.chunks[(cx, cy)] = {
                     k: np.array(v, dtype=np.uint8) for k, v in chunk.items()
                 }
+        self.version += 1
+
+
+
 
 
 if __name__ == "__main__":
