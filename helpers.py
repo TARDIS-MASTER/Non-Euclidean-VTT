@@ -35,12 +35,23 @@ def tangent_corners(viewer, cellx, celly):
 
 def shadow_quad(viewer, a, b, length):
     vx, vy = viewer
-    def far(p):
+
+    def unit(p):                                   # direction from viewer to p, length 1
         dx, dy = p[0] - vx, p[1] - vy
         d = math.hypot(dx, dy)
-        L = max(length, d + 1)               # never land behind the corner itself
-        return (vx + dx / d * L, vy + dy / d * L)
-    return [a, b, far(b), far(a)]
+        return dx / d, dy / d
+
+    ua, ub = unit(a), unit(b)
+
+    mx, my = ua[0] + ub[0], ua[1] + ub[1]          # halfway between the two directions
+    m = math.hypot(mx, my)
+    um = (mx / m, my / m) if m > 1e-9 else ua      # guard: viewer exactly in line with a-b
+
+    R = length * 1.5
+    def far(u):
+        return (vx + u[0] * R, vy + u[1] * R)
+
+    return [a, b, far(ub), far(um), far(ua)]       # five points now
 
 
 def grid_to_screen(gx, gy, size, cam_x, cam_y):
@@ -92,3 +103,16 @@ def readJsonSafe(filename):
 
 def clamp(value, low, high):
     return max(low, min(high, value))
+
+def runs(positions):
+    """[3, 4, 5, 9, 10] -> [(3, 6), (9, 11)]"""
+    positions = sorted(positions)
+    out = []
+    start = prev = positions[0]
+    for p in positions[1:]:
+        if p != prev + 1:              # gap: close the current run
+            out.append((start, prev + 1))
+            start = p
+        prev = p
+    out.append((start, prev + 1))      # close the last run
+    return out

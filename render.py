@@ -80,26 +80,53 @@ def dist2(viewer, px, py):
         return (px - viewer[0]) ** 2 + (py - viewer[1]) ** 2
 
 
+_item_cache = {}
+
+
+def seg_dist2(viewer, a, b):
+    """Squared distance from the viewer to the nearest point on segment a-b."""
+    px = max(min(a[0], b[0]), min(viewer[0], max(a[0], b[0])))
+    py = max(min(a[1], b[1]), min(viewer[1], max(a[1], b[1])))
+    return (px - viewer[0]) ** 2 + (py - viewer[1]) ** 2
+
+
+def player_items(m, p, radius):
+    """Sorted segment list for one player. Only rebuilt when they move or the map changes."""
+    key = (int(p.x), int(p.y), m.version, radius)
+    cached = _item_cache.get(p.name)
+    if cached and cached[0] == key:
+        return cached[1]
+
+    viewer = (p.x + 0.5, p.y + 0.5)
+    items = []
+    for a, b, kind, into in m.merged_segments(int(p.x), int(p.y), radius):
+        items.append((seg_dist2(viewer, a, b), a, b, kind, into))
+    items.sort(key=lambda item: item[0], reverse=True)        # farthest first
+
+    _item_cache[p.name] = (key, items)
+    return items
+
+
 def draw_shadows(screen, m, players, size, cam_x, cam_y, shadow_alpha=255, scale=1.0):
-    t_start = time.perf_counter()
     if not players:
         return
+    t_start = time.perf_counter()
     w, h = screen.get_size()
-    global _last_key
-    key = (tuple((p.x, p.y) for p in players), m.version, round(size, 1), int(cam_x), int(cam_y), w, h, scale, shadow_alpha)
 
+    # nothing changed since last frame: reuse the finished mask
+    global _last_key
+    key = (tuple((p.x, p.y) for p in players), m.version, round(size, 1),
+           int(cam_x), int(cam_y), w, h, scale, shadow_alpha)
     if key == _last_key:
         out = _surfaces["out"] if scale != 1.0 else _surfaces["combined"]
         out.set_alpha(shadow_alpha)
-        screen.blit(out, (0, 0))  # reuse last frame's mask
-        print(
-            f"total {(time.perf_counter() - t_start) * 1000:5.1f} ms")
+        screen.blit(out, (0, 0))
+        print_time = time.perf_counter() - t_start
+        print(f"{time.perf_counter() - t_start:.5f}ms Total")
         return
     _last_key = key
 
-
-
-    # everything below this is drawn at `scale` size (1.0 = full resolution)
+    # everything below is drawn at `scale` (1.0 = full resolution)
     s = size * scale
     cx, cy = cam_x * scale, cam_y * scale
     mask_size = (int(w * scale), int(h * scale))
@@ -109,67 +136,52 @@ def draw_shadows(screen, m, players, size, cam_x, cam_y, shadow_alpha=255, scale
     length = diag_cells + 2
     radius = min(int(diag_cells) + 1, MAX_RADIUS)
 
-
-
     def to_screen(points):
         return [grid_to_screen(px, py, s, cx, cy) for px, py in points]
 
     combined = get_surface("combined", mask_size)
     layer = get_surface("layer", mask_size)
-    combined.fill((0, 0, 0, 255))      # start with everything hidden
+    combined.fill((0, 0, 0, 255))                    # start with everything hidden
 
+    t_items = t_draw = 0.0
     for p in players:
         viewer = (p.x + 0.5, p.y + 0.5)
 
         t0 = time.perf_counter()
-        cells, segments = m.shadowblockers(int(p.x), int(p.y), radius)
-        t_blockers = time.perf_counter() - t0
+        items = player_items(m, p, radius)
+        t_items += time.perf_counter() - t0
 
         t0 = time.perf_counter()
-        items = []
-        for (x, y) in cells:
-            items.append((dist2(viewer, x + 0.5, y + 0.5), "cell", (x, y)))
-        for a, b, edge in segments:
-            mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
-            items.append((dist2(viewer, *mid), "edge", (a, b, edge)))
+        layer.fill((0, 0, 0, 0))                     # start fully visible
 
-        items.sort(key=lambda item: item[0], reverse=True)  # farthest first
-        t_sort = time.perf_counter() - t0
+        for _, a, b, kind, into in items:
+            # 1. the shadow behind this segment
+            pygame.draw.polygon(layer, (0, 0, 0, 255),
+                                to_screen(shadow_quad(viewer, a, b, length)))
 
-        layer.fill((0, 0, 0, 0))
-
-        t0 = time.perf_counter()
-        for _, kind, data in items:
-            if kind == "cell":
-                x, y = data
-                a, b = tangent_corners(viewer, x, y)
-                pygame.draw.polygon(layer, (0, 0, 0, 255),
-                                    to_screen(shadow_quad(viewer, a, b, length)))
-                t = m.get_cell(x, y)
-                sx, sy = grid_to_screen(x, y, s, cx, cy)
-                if t == void:
-                    pygame.draw.rect(layer, (0, 0, 0, 255), (sx, sy, s, s))  # void is never lit
-                else:
-                    pygame.draw.rect(layer, (0, 0, 0, 0), (sx, sy, s, s))  # solid wall: its face stays lit
-            else:
-                a, b, edge = data
-                pygame.draw.polygon(layer, (0, 0, 0, 255),
-                                    to_screen(shadow_quad(viewer, a, b, length)))
+            # 2. the part of the segment itself that stays lit
+            if kind == "void":
+                continue                             # nothing to show: stays black
+            if into is None:                         # thin edge wall: a lit line
                 pa, pb = to_screen([a, b])
                 pygame.draw.line(layer, (0, 0, 0, 0), pa, pb, max(1, int(5 * scale)))
+            else:                                    # wall block: a lit strip, one cell deep
+                strip = [a, b,
+                         (b[0] + into[0], b[1] + into[1]),
+                         (a[0] + into[0], a[1] + into[1])]
+                pygame.draw.polygon(layer, (0, 0, 0, 0), to_screen(strip))
 
-
-        combined.blit(layer, (0, 0),special_flags=pygame.BLEND_RGBA_MIN)
+        combined.blit(layer, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        t_draw += time.perf_counter() - t0
 
     if scale != 1.0:
         out = get_surface("out", (w, h))
-        pygame.transform.smoothscale(combined, (w, h), out)  # scale up into a reusable surface
+        pygame.transform.smoothscale(combined, (w, h), out)
     else:
         out = combined
 
     out.set_alpha(shadow_alpha)
     screen.blit(out, (0, 0))
 
-
-    t_draw = time.perf_counter() - t0
-    print(f"blockers {t_blockers * 1000:5.1f}  sort {t_sort * 1000:5.1f}  "f"draw {t_draw * 1000:5.1f}  total {(time.perf_counter() - t_start) * 1000:5.1f} ms")
+    print(f"items {t_items * 1000:5.1f}  draw {t_draw * 1000:5.1f}  "
+          f"total {(time.perf_counter() - t_start) * 1000:5.1f} ms")

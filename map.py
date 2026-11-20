@@ -160,7 +160,68 @@ class Map:
 
         return cells, segments
 
+    def merged_segments(self, vx, vy, radius):
+        """vx, vy: viewer's cell. Returns a list of (a, b, kind, into).
+        kind: "wall" or "void" (cell faces), or an edge value (thin edge walls).
+        into: direction pointing into the solid cell, or None for thin edge walls."""
+        groups = {}  # (orientation, line, kind, into) -> positions along the line
 
+        # horizontal lines: line y sits between row y-1 (above) and row y (below)
+        for y in range(vy - radius, vy + radius + 2):
+            for x in range(vx - radius, vx + radius + 1):
+                above = self.isSightBlocked(x, y - 1)
+                below = self.isSightBlocked(x, y)
+
+                if above != below:  # a cell face
+                    if below:  # solid below, face looks up
+                        if vy >= y:
+                            continue  # back face
+                        solid, into = (x, y), (0, 1)
+                    else:  # solid above, face looks down
+                        if vy < y:
+                            continue  # back face
+                        solid, into = (x, y - 1), (0, -1)
+                    kind = "void" if self.get_cell(*solid) == void else "wall"
+                    groups.setdefault(("H", y, kind, into), []).append(x)
+
+                elif not above:  # both open: maybe a thin edge wall
+                    edge = self.get_edge("north", x, y)
+                    if edge in visionblockingedge:
+                        groups.setdefault(("H", y, edge, None), []).append(x)
+
+        # vertical lines: line x sits between column x-1 (left) and column x (right)
+        for x in range(vx - radius, vx + radius + 2):
+            for y in range(vy - radius, vy + radius + 1):
+                left = self.isSightBlocked(x - 1, y)
+                right = self.isSightBlocked(x, y)
+
+                if left != right:  # a cell face
+                    if right:  # solid right, face looks left
+                        if vx >= x:
+                            continue  # back face
+                        solid, into = (x, y), (1, 0)
+                    else:  # solid left, face looks right
+                        if vx < x:
+                            continue  # back face
+                        solid, into = (x - 1, y), (-1, 0)
+                    kind = "void" if self.get_cell(*solid) == void else "wall"
+                    groups.setdefault(("V", x, kind, into), []).append(y)
+
+                elif not left:  # both open: maybe a thin edge wall
+                    edge = self.get_edge("west", x, y)
+                    if edge in visionblockingedge:
+                        groups.setdefault(("V", x, edge, None), []).append(y)
+
+        # join touching pieces into long segments
+        segments = []
+        for (orient, line, kind, into), positions in groups.items():
+            for start, end in runs(positions):
+                if orient == "H":
+                    a, b = (start, line), (end, line)
+                else:
+                    a, b = (line, start), (line, end)
+                segments.append((a, b, kind, into))
+        return segments
 
 
 
