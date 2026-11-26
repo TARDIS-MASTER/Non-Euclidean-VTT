@@ -6,17 +6,19 @@ import sys
 
 import pygame
 import pygame_gui
-import numpy as np
+
 from map import (Map, walkable, wall, diff, water, void,
                  none, ewall, edoor, edooropen, window, DIRECTIONS)
 from helpers import pickMapFile, saveAsPath, grid_to_screen
-from render import background, drawMap
+from render import background, drawMap, terrainColours, edgeColours
+from stamps import copy_region, paste_stamp, clear_region, TRANSFORMS
 
-w, h = 1000, 600          # short enough that the tool panel needs its scrollbar
+w, h = 1000, 600          # window size
 PANEL_W = 200
 BTN_W = 160               # narrower than the panel, to leave room for the scrollbar
 panelColour = (40, 40, 48)
 highlight = (255, 230, 0)
+sourceColour = (255, 120, 0)     # outline of where a selection came from
 
 m = Map()
 
@@ -33,8 +35,6 @@ else:
         pygame.quit()
         sys.exit()
 
-
-
 # ---------------------------------------------------------------- UI
 manager = pygame_gui.UIManager((w, h))
 scroll = pygame_gui.elements.UIScrollingContainer(
@@ -43,9 +43,9 @@ status = pygame_gui.elements.UILabel(
     pygame.Rect(0, h - 40, PANEL_W, 40), "", manager=manager)
 
 mode_definitions = [
-    ("Paint", "Paint cells or edges (L-click place, R-click erase)", "paint"),
-    ("Room",  "Drag a rectangle: floor inside, edge walls around it", "room"),
-    ("Select", "Drag to select a region", "select")
+    ("Paint",  "Paint cells or edges (L-click place, R-click erase)", "paint"),
+    ("Room",   "Drag a rectangle: floor inside, edge walls around it", "room"),
+    ("Select", "Drag to select a region, then rotate or flip it",     "select"),
 ]
 material_definitions = [
     ("Floor",      "Walkable floor",    "terrain", walkable),
@@ -66,12 +66,11 @@ side_definitions = [
     ("East",  "East edge",                 "E"),
     ("West",  "West edge",                 "W"),
 ]
-
 transform_definitions = [
-    ("Rotate CW",  "Rotate 90° clockwise",     "cw"),
-    ("Rotate CCW", "Rotate 90° anticlockwise", "ccw"),
-    ("Flip H",     "Mirror left-right",        "fh"),
-    ("Flip V",     "Mirror top-bottom",        "fv"),
+    ("Rotate CW",  "Rotate the selection 90° clockwise",     "cw"),
+    ("Rotate CCW", "Rotate the selection 90° anticlockwise", "ccw"),
+    ("Flip H",     "Mirror the selection left-right",        "fh"),
+    ("Flip V",     "Mirror the selection top-bottom",        "fv"),
 ]
 
 
@@ -98,8 +97,10 @@ y_cursor = add_label("Material", y_cursor)
 materialButtons, y_cursor = add_buttons(material_definitions, y_cursor)
 y_cursor = add_label("Side (edges)", y_cursor)
 sideButtons, y_cursor = add_buttons(side_definitions, y_cursor)
+y_cursor = add_label("Transform", y_cursor)
+transformButtons, y_cursor = add_buttons(transform_definitions, y_cursor)
 
-# the content height is wherever the last button ended
+# the content height is wherever the last button ended (all sections added first)
 scroll.set_scrollable_area_dimensions((BTN_W, y_cursor))
 
 # ---------------------------------------------------------------- state
@@ -107,7 +108,7 @@ map_rect = pygame.Rect(PANEL_W, 0, w - PANEL_W, h)
 size = 40
 cam_x, cam_y = 12 * size - PANEL_W, -2 * size
 
-mode = "paint"                          # "paint" or "room"
+mode = "paint"                          # "paint", "room" or "select"
 kind, value = "terrain", walkable       # what paint mode places
 terrain_value, edge_value = walkable, ewall      # what room mode uses
 material_label, terrain_label, edge_label = "Floor", "Floor", "Edge wall"
@@ -115,15 +116,24 @@ side, side_label = None, "Auto"
 
 panning = False
 painting = None                         # None, "place" or "erase"
-drag_start = None                       # first corner of a room being dragged
+drag_start = None                       # first corner of a room / selection being dragged
 dirty = False                           # unsaved changes
 history = []                            # undo snapshots
 show_chunks = True
+
+sel = None                              # (x0, y0, x1, y1): the selected region in the map
+stamp = None                            # (T, N, W): a copy of it, transformed in memory
+stamp_pos = None                        # (x, y): where the stamp will be pasted
+nudge = {pygame.K_LEFT: (-1, 0), pygame.K_RIGHT: (1, 0),
+         pygame.K_UP: (0, -1), pygame.K_DOWN: (0, 1)}
+
 
 # ---------------------------------------------------------------- helpers
 def update_status():
     if mode == "room":
         status.set_text(f"room: {terrain_label} + {edge_label}")
+    elif mode == "select":
+        status.set_text("select: Enter / Esc")
     else:
         status.set_text(f"paint: {material_label}, side {side_label}")
 
@@ -193,7 +203,8 @@ def draw_hover(pos):
         pygame.draw.rect(screen, highlight, (sx, sy, size, size), 3)
 
 
-def draw_room_preview(start, pos):
+def draw_drag_rect(start, pos):
+    """The rectangle being dragged out (room and select modes)."""
     x1, y1 = cell_at(pos)
     left, right = sorted((start[0], x1))
     top, bottom = sorted((start[1], y1))
@@ -201,73 +212,40 @@ def draw_room_preview(start, pos):
     pygame.draw.rect(screen, highlight,
                      (sx, sy, (right - left + 1) * size, (bottom - top + 1) * size), 3)
 
-def rotate_cw(s):
-    T, N, W = s
-    return np.rot90(T, -1), np.rot90(W, -1), np.rot90(N, -1)    # new N from W, new W from N
 
-def rotate_ccw(s):
-    T, N, W = s
-    return np.rot90(T, 1), np.rot90(W, 1), np.rot90(N, 1)
-
-def flip_h(s):                                                    # mirror left-right
-    T, N, W = s
-    return np.fliplr(T), np.fliplr(N), np.fliplr(W)
-
-def flip_v(s):                                                    # mirror top-bottom
-    T, N, W = s
-    return np.flipud(T), np.flipud(N), np.flipud(W)
-
-
-def copy_region(m, x0, y0, x1, y1):
-    w, h = x1 - x0 + 1, y1 - y0 + 1
-    T = np.full((h, w), void, np.uint8)
-    N = np.zeros((h + 1, w), np.uint8)
-    W = np.zeros((h, w + 1), np.uint8)
-    for j in range(h):
-        for i in range(w):
-            T[j, i] = m.get_cell(x0 + i, y0 + j)
-    for j in range(h + 1):
-        for i in range(w):
-            N[j, i] = m.get_edge("north", x0 + i, y0 + j)
-    for j in range(h):
-        for i in range(w + 1):
-            W[j, i] = m.get_edge("west", x0 + i, y0 + j)
-    return T, N, W
-
-
-def paste_stamp(m, stamp, x0, y0):
+def draw_stamp_preview(stamp, x0, y0):
+    """The transformed stamp, semi-transparent, with its top-left cell at (x0, y0)."""
     T, N, W = stamp
-    h, w = T.shape
-    for j in range(h):
-        for i in range(w):
-            m.set_cell(x0 + i, y0 + j, int(T[j, i]))
-    for j in range(h + 1):
-        for i in range(w):
-            m.set_edge("north", x0 + i, y0 + j, int(N[j, i]))
-    for j in range(h):
-        for i in range(w + 1):
-            m.set_edge("west", x0 + i, y0 + j, int(W[j, i]))
-
-
-def clear_region(m, x0, y0, x1, y1):
-    w, h = x1 - x0 + 1, y1 - y0 + 1
-    empty = (np.full((h, w), void, np.uint8),
-             np.zeros((h + 1, w), np.uint8),
-             np.zeros((h, w + 1), np.uint8))
-    paste_stamp(m, empty, x0, y0)          # an empty stamp pasted over it wipes it
+    sh, sw = T.shape
+    pad = 3                                              # room for the edge lines on the far border
+    surf = pygame.Surface((sw * size + 2 * pad, sh * size + 2 * pad), pygame.SRCALPHA)
+    for j in range(sh):
+        for i in range(sw):
+            t = int(T[j, i])
+            if t != void:
+                colour = terrainColours.get(t, (255, 0, 255))
+                pygame.draw.rect(surf, (*colour, 170),
+                                 (pad + i * size, pad + j * size, size, size))
+    for j in range(sh + 1):
+        for i in range(sw):
+            e = int(N[j, i])
+            if e:
+                pygame.draw.line(surf, edgeColours.get(e, (255, 0, 255)),
+                                 (pad + i * size, pad + j * size),
+                                 (pad + (i + 1) * size, pad + j * size), 5)
+    for j in range(sh):
+        for i in range(sw + 1):
+            e = int(W[j, i])
+            if e:
+                pygame.draw.line(surf, edgeColours.get(e, (255, 0, 255)),
+                                 (pad + i * size, pad + j * size),
+                                 (pad + i * size, pad + (j + 1) * size), 5)
+    sx, sy = grid_to_screen(x0, y0, size, cam_x, cam_y)
+    screen.blit(surf, (sx - pad, sy - pad))
+    pygame.draw.rect(screen, highlight, (sx, sy, sw * size, sh * size), 2)
 
 
 update_status()
-
-
-
-transforms = {"cw": rotate_cw, "ccw": rotate_ccw, "fh": flip_h, "fv": flip_v}
-
-# with the other sections, before set_scrollable_area_dimensions:
-y_cursor = add_label("Transform", y_cursor)
-transformButtons, y_cursor = add_buttons(transform_definitions, y_cursor)
-
-
 
 # ---------------------------------------------------------------- main loop
 running = True
@@ -296,6 +274,7 @@ while running:
             if button in modeButtons:
                 _, (mode,) = modeButtons[button]
                 drag_start = None
+                sel = stamp = stamp_pos = None            # switching mode drops a selection
             elif button in materialButtons:
                 label, (kind, value) = materialButtons[button]
                 material_label = label
@@ -306,16 +285,23 @@ while running:
             elif button in sideButtons:
                 label, (side,) = sideButtons[button]
                 side_label = label
+            elif button in transformButtons:
+                _, (name,) = transformButtons[button]
+                if stamp is not None:
+                    stamp = TRANSFORMS[name](stamp)       # only the copy changes, not the map
             update_status()
 
         elif event.type == pygame.MOUSEBUTTONDOWN and map_rect.collidepoint(event.pos):
             if event.button == 2:
                 panning = True
-            elif mode == "room":
+            elif mode in ("room", "select"):
                 if event.button == 1:
                     drag_start = cell_at(event.pos)
+                    if mode == "select":
+                        sel = stamp = stamp_pos = None    # a new drag drops the old selection
                 elif event.button == 3:
-                    drag_start = None          # right-click cancels the drag
+                    drag_start = None                     # right-click cancels
+                    sel = stamp = stamp_pos = None
             elif event.button in (1, 3):
                 snapshot()                     # one undo step per stroke
                 painting = "place" if event.button == 1 else "erase"
@@ -327,14 +313,19 @@ while running:
                 x1, y1 = cell_at(event.pos)
                 left, right = sorted((drag_start[0], x1))
                 top, bottom = sorted((drag_start[1], y1))
-                cells = [(x, y) for y in range(top, bottom + 1)
-                         for x in range(left, right + 1)]
-                snapshot()
-                for x, y in cells:
-                    m.set_cell(x, y, terrain_value)
-                wall_around(m, cells, edge_value)
+                if mode == "room":
+                    cells = [(x, y) for y in range(top, bottom + 1)
+                             for x in range(left, right + 1)]
+                    snapshot()
+                    for x, y in cells:
+                        m.set_cell(x, y, terrain_value)
+                    wall_around(m, cells, edge_value)
+                    dirty = True
+                elif mode == "select":
+                    sel = (left, top, right, bottom)
+                    stamp = copy_region(m, *sel)
+                    stamp_pos = (left, top)
                 drag_start = None
-                dirty = True
             if event.button in (1, 3):
                 painting = None
                 if dirty:
@@ -361,6 +352,17 @@ while running:
                 show_chunks = not show_chunks
             elif event.key == pygame.K_ESCAPE:
                 drag_start = None
+                sel = stamp = stamp_pos = None            # cancel: the map was never touched
+            elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and stamp is not None:
+                snapshot()                                # apply the transformed stamp
+                clear_region(m, *sel)                     # old footprint first...
+                paste_stamp(m, stamp, *stamp_pos)         # ...then the new one
+                m.save(path)
+                dirty = False
+                sel = stamp = stamp_pos = None
+            elif event.key in nudge and stamp is not None:
+                stamp_pos = (stamp_pos[0] + nudge[event.key][0],
+                             stamp_pos[1] + nudge[event.key][1])
 
     # paint while the button is held
     if painting and over_map:
@@ -373,10 +375,15 @@ while running:
     screen.fill(background)
     screen.set_clip(map_rect)                  # keep the map out from under the panel
     drawMap(screen, m, cam_x, cam_y, size, show_chunks)
-    if over_map:
+    if over_map and stamp is None:
         draw_hover(mouse_pos)
     if drag_start is not None:
-        draw_room_preview(drag_start, mouse_pos)
+        draw_drag_rect(drag_start, mouse_pos)
+    if stamp is not None:
+        sx, sy = grid_to_screen(sel[0], sel[1], size, cam_x, cam_y)
+        pygame.draw.rect(screen, sourceColour,         # where the selection came from
+                         (sx, sy, (sel[2] - sel[0] + 1) * size, (sel[3] - sel[1] + 1) * size), 2)
+        draw_stamp_preview(stamp, *stamp_pos)
     screen.set_clip(None)
 
     pygame.draw.rect(screen, panelColour, (0, 0, PANEL_W, h))

@@ -80,6 +80,7 @@ def main():
 
 
     while running:
+        mouse_pos = pygame.mouse.get_pos()
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
@@ -93,11 +94,15 @@ def main():
                         m.save("test_map.json")
                         print("saved")
                 elif event.type == pygame.MOUSEWHEEL:
-                    size = max(8, min(100, size + event.y *4))
+                    gx = (mouse_pos[0] + cam_x) / size  # zoom around the mouse
+                    gy = (mouse_pos[1] + cam_y) / size
+                    size = max(8, min(100, size + event.y * 4))
+                    cam_x = gx * size - mouse_pos[0]
+                    cam_y = gy * size - mouse_pos[1]
+
                 elif event.type == pygame.MOUSEBUTTONDOWN:
-                    mx, my = event.pos
-                    x = (mx + cam_x) // size
-                    y = (my + cam_y) // size
+                    x = (mouse_pos[0] + cam_x) / size
+                    y = (mouse_pos[1] + cam_y) / size
                     if event.button == 1:
                         print(f"cell ({x}, {y}) terrain={m.get_cell(x, y)} "
                               f"N={m.edge_of(x, y, 'N')} S={m.edge_of(x, y, 'S')} "
@@ -105,13 +110,12 @@ def main():
                     elif event.button == 2:
                         dragging = True
                 elif event.type == pygame.MOUSEBUTTONUP:
-                    if event.button == 2:
-                        dragging = False
+                        if event.button == 2:
+                            dragging = False
                 elif event.type == pygame.MOUSEMOTION:
                         if dragging:
-                            rel_x, rel_y = event.rel
-                            cam_x -= rel_x
-                            cam_y -= rel_y
+                            cam_x -= event.rel[0]
+                            cam_y -= event.rel[1]
         if mode == "player":
             xs = [t.x + 0.5 for t in players]
             ys = [t.y + 0.5 for t in players]
