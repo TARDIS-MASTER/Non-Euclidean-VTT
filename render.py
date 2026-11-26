@@ -154,22 +154,26 @@ def draw_shadows(screen, m, players, size, cam_x, cam_y, shadow_alpha=255, scale
         t0 = time.perf_counter()
         layer.fill((0, 0, 0, 0))                     # start fully visible
 
-        for _, a, b, kind, into in items:
-            # 1. the shadow behind this segment
-            pygame.draw.polygon(layer, (0, 0, 0, 255),
-                                to_screen(shadow_quad(viewer, a, b, length)))
+        from itertools import groupby  # top of render.py
 
-            # 2. the part of the segment itself that stays lit
-            if kind == "void":
-                continue                             # nothing to show: stays black
-            if into is None:                         # thin edge wall: a lit line
-                pa, pb = to_screen([a, b])
-                pygame.draw.line(layer, (0, 0, 0, 0), pa, pb, max(1, int(5 * scale)))
-            else:                                    # wall block: a lit strip, one cell deep
-                strip = [a, b,
-                         (b[0] + into[0], b[1] + into[1]),
-                         (a[0] + into[0], a[1] + into[1])]
-                pygame.draw.polygon(layer, (0, 0, 0, 0), to_screen(strip))
+        for _, group in groupby(items, key=lambda it: round(it[0], 6)):
+            group = list(group)  # groupby hands out a one-shot iterator
+
+            for _, a, b, kind, into in group:  # 1. every shadow in the group
+                pygame.draw.polygon(layer, (0, 0, 0, 255),
+                                    to_screen(shadow_quad(viewer, a, b, length)))
+
+            for _, a, b, kind, into in group:  # 2. then every lit part
+                if kind == "void":
+                    continue
+                if into is None:
+                    pa, pb = to_screen([a, b])
+                    pygame.draw.line(layer, (0, 0, 0, 0), pa, pb, max(1, int(5 * scale)))
+                else:
+                    strip = [a, b,
+                             (b[0] + into[0], b[1] + into[1]),
+                             (a[0] + into[0], a[1] + into[1])]
+                    pygame.draw.polygon(layer, (0, 0, 0, 0), to_screen(strip))
 
         combined.blit(layer, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
         t_draw += time.perf_counter() - t0

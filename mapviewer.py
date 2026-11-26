@@ -141,7 +141,7 @@ def main():
 
         if show_shadows:
             match mode:
-                case "player" :draw_shadows(screen, m, players, size, cam_x, cam_y, shadow_alpha=255, scale=0.4)
+                case "player" :draw_shadows(screen, m, players, size, cam_x, cam_y, shadow_alpha=255, scale=1)
                 case "dm": draw_shadows(screen, m, players, size, cam_x, cam_y, shadow_alpha=110)
 
         for token in tokens:
