@@ -10,8 +10,10 @@ import pygame_gui
 from map import (Map, walkable, wall, diff, water, void,
                  none, ewall, edoor, edooropen, window, DIRECTIONS)
 from helpers import pickMapFile, saveAsPath, grid_to_screen
-from render import background, drawMap, terrainColours, edgeColours
+from render import background, drawMap, terrainColours, edgeColours, draw_links
 from stamps import copy_region, paste_stamp, clear_region, TRANSFORMS
+from portals import *
+
 
 w, h = 1000, 600          # window size
 PANEL_W = 200
@@ -46,6 +48,7 @@ mode_definitions = [
     ("Paint",  "Paint cells or edges (L-click place, R-click erase)", "paint"),
     ("Room",   "Drag a rectangle: floor inside, edge walls around it", "room"),
     ("Select", "Drag to select a region, then rotate or flip it",     "select"),
+    ("Link", "Click a departure side, then an arrival side (one-way portal)", "link"),
 ]
 material_definitions = [
     ("Floor",      "Walkable floor",    "terrain", walkable),
@@ -117,6 +120,7 @@ side, side_label = None, "Auto"
 panning = False
 painting = None                         # None, "place" or "erase"
 drag_start = None                       # first corner of a room / selection being dragged
+link_from = None                        # (x, y, side) of a half-made link
 dirty = False                           # unsaved changes
 history = []                            # undo snapshots
 show_chunks = True
@@ -134,8 +138,11 @@ def update_status():
         status.set_text(f"room: {terrain_label} + {edge_label}")
     elif mode == "select":
         status.set_text("select: Enter / Esc")
+    elif mode == "link":
+        status.set_text("link: arrival?" if link_from else "link: departure?")
     else:
         status.set_text(f"paint: {material_label}, side {side_label}")
+
 
 
 def cell_at(pos):
@@ -160,9 +167,9 @@ def edge_endpoints(x, y, s):
 
 
 def snapshot():
-    history.append({k: {n: a.copy() for n, a in c.items()}
-                    for k, c in m.chunks.items()})
-    del history[:-30]                   # keep the last 30
+    history.append(({k: {n: a.copy() for n, a in c.items()} for k, c in m.chunks.items()},
+                    dict(m.links)))
+    del history[:-30]
 
 
 def wall_around(m, cells, value=ewall, overwrite=False):
@@ -193,7 +200,7 @@ def paint(pos, erase):
 
 def draw_hover(pos):
     x, y = cell_at(pos)
-    if mode == "paint" and kind == "edge":
+    if mode == "link" or (mode == "paint" and kind == "edge"):
         a, b = edge_endpoints(x, y, side or nearest_side(pos))
         pygame.draw.line(screen, highlight,
                          grid_to_screen(a[0], a[1], size, cam_x, cam_y),
@@ -302,6 +309,26 @@ while running:
                 elif event.button == 3:
                     drag_start = None                     # right-click cancels
                     sel = stamp = stamp_pos = None
+            elif mode == "link":
+                x,y = cell_at(event.pos)
+                s = nearest_side(event.pos)
+                if event.button == 1:
+                    if link_from is None:
+                        link_from = (x,y,s)
+                    elif link_from != (x,y,s):
+                        snapshot()
+                        two_way = not (pygame.key.get_mods() & pygame.KMOD_SHIFT)
+                        m.add_link(*link_from, x, y, s, two_way=two_way)
+                        link_from = None
+                        dirty = True
+                elif event.button == 3:
+                    if link_from is not None:
+                        link_from = None  # cancel a half-made link
+                    elif (x, y, s) in m.links:
+                        snapshot()
+                        m.remove_link(x, y, s)
+                        dirty = True
+                update_status()
             elif event.button in (1, 3):
                 snapshot()                     # one undo step per stroke
                 painting = "place" if event.button == 1 else "erase"
@@ -345,7 +372,9 @@ while running:
                 print("saved")
             elif event.key == pygame.K_z and ctrl:
                 if history:
-                    m.chunks = history.pop()
+                    chunks, links = history.pop()
+                    m.chunks = chunks
+                    m.links = links
                     m.version += 1
                     m.save(path)
             elif event.key == pygame.K_c and not ctrl:
@@ -375,6 +404,16 @@ while running:
     screen.fill(background)
     screen.set_clip(map_rect)                  # keep the map out from under the panel
     drawMap(screen, m, cam_x, cam_y, size, show_chunks)
+    draw_links(screen, m, cam_x, cam_y, size)
+    if mode == "link" and link_from is not None:
+        x, y, s = link_from
+        a, b = side_endpoints((x, y), s)
+        pygame.draw.line(screen, highlight,
+                         grid_to_screen(a[0], a[1], size, cam_x, cam_y),
+                         grid_to_screen(b[0], b[1], size, cam_x, cam_y), 6)
+        mid = side_midpoint((x, y), s)
+        pygame.draw.line(screen, highlight,
+                         grid_to_screen(mid[0], mid[1], size, cam_x, cam_y), mouse_pos, 2)
     if over_map and stamp is None:
         draw_hover(mouse_pos)
     if drag_start is not None:

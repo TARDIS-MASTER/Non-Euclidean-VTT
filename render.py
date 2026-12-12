@@ -1,10 +1,16 @@
 """
 Render.py the file that holds the rendering functions
 """
+import math
+import time
+
+import pygame
+from pygame.colordict import THECOLORS
 
 from map import *
 from helpers import grid_to_screen, shadow_quad, tangent_corners
-
+from portals import *
+import random
 
 
 # colours
@@ -25,6 +31,21 @@ edgeColours = {
     window: (3, 240, 252)
 }
 tokenColour = (240, 200, 40)
+BRIGHT_COLORS = {
+    "red": (255, 0, 0),
+    "orange": (255, 128, 0),
+    "yellow": (255, 255, 0),
+    "lime": (128, 255, 0),
+    "green": (0, 255, 0),
+    "spring_green": (0, 255, 128),
+    "cyan": (0, 255, 255),
+    "sky_blue": (0, 128, 255),
+    "blue": (0, 0, 255),
+    "purple": (128, 0, 255),
+    "magenta": (255, 0, 255),
+    "hot_pink": (255, 0, 128),
+}
+LINK_COLOURS = list(BRIGHT_COLORS.values())
 
 
 def drawMap(screen, m, cam_x, cam_y, size, show_chunks, terrain_on=True, edges_on=True):
@@ -67,6 +88,7 @@ def drawMap(screen, m, cam_x, cam_y, size, show_chunks, terrain_on=True, edges_o
 
 _surfaces = {}
 _last_key = None
+_last_mask = None          # full-resolution visibility mask (alpha: 0=visible, 255=hidden)
 
 def get_surface(name, size):
     surf = _surfaces.get(name)
@@ -90,10 +112,23 @@ def seg_dist2(viewer, a, b):
     return (px - viewer[0]) ** 2 + (py - viewer[1]) ** 2
 
 
+def cell_visible(mask_surf, x, y, size, cam_x, cam_y):
+    """True if cell (x, y)'s center is visible in the shadow mask.
+    Mask alpha: 0 = fully visible, 255 = fully hidden."""
+    if mask_surf is None:
+        return True
+    sx, sy = grid_to_screen(x + 0.5, y + 0.5, size, cam_x, cam_y)
+    ix, iy = int(sx), int(sy)
+    mw, mh = mask_surf.get_size()
+    if ix < 0 or iy < 0 or ix >= mw or iy >= mh:
+        return False
+    return mask_surf.get_at((ix, iy)).a < 128
+
+
 def player_items(m, p, radius):
     """Sorted segment list for one player. Only rebuilt when they move or the map changes."""
     key = (int(p.x), int(p.y), m.version, radius)
-    cached = _item_cache.get(p.name)
+    cached = _item_cache.get(p.id)
     if cached and cached[0] == key:
         return cached[1]
 
@@ -103,27 +138,26 @@ def player_items(m, p, radius):
         items.append((seg_dist2(viewer, a, b), a, b, kind, into))
     items.sort(key=lambda item: item[0], reverse=True)        # farthest first
 
-    _item_cache[p.name] = (key, items)
+    _item_cache[p.id] = (key, items)
     return items
 
 
 def draw_shadows(screen, m, players, size, cam_x, cam_y, shadow_alpha=255, scale=1.0):
     if not players:
-        return
+        return None
     t_start = time.perf_counter()
     w, h = screen.get_size()
 
     # nothing changed since last frame: reuse the finished mask
-    global _last_key
+    global _last_key, _last_mask
     key = (tuple((p.x, p.y) for p in players), m.version, round(size, 1),
            int(cam_x), int(cam_y), w, h, scale, shadow_alpha)
     if key == _last_key:
         out = _surfaces["out"] if scale != 1.0 else _surfaces["combined"]
+        _last_mask = _surfaces["combined"]
         out.set_alpha(shadow_alpha)
         screen.blit(out, (0, 0))
-        print_time = time.perf_counter() - t_start
-        print(f"{time.perf_counter() - t_start:.5f}ms Total")
-        return
+        return _last_mask
     _last_key = key
 
     # everything below is drawn at `scale` (1.0 = full resolution)
@@ -184,8 +218,36 @@ def draw_shadows(screen, m, players, size, cam_x, cam_y, shadow_alpha=255, scale
     else:
         out = combined
 
+    _last_mask = combined
     out.set_alpha(shadow_alpha)
     screen.blit(out, (0, 0))
+    return _last_mask
 
-    print(f"items {t_items * 1000:5.1f}  draw {t_draw * 1000:5.1f}  "
-          f"total {(time.perf_counter() - t_start) * 1000:5.1f} ms")
+    #print(f"items {t_items * 1000:5.1f}  draw {t_draw * 1000:5.1f}  "f"total {(time.perf_counter() - t_start) * 1000:5.1f} ms")
+
+
+
+def draw_links(screen, m, cam_x, cam_y, size):
+    for n, ((x, y, s), (bx, by, bs)) in enumerate(m.links.items()):
+        colour = LINK_COLOURS[n % len(LINK_COLOURS)]
+
+        for cell, side in (((x, y), s), ((bx, by), bs)):          # both doorways
+            back = m.links.get((bx, by, bs)) == (x, y, s)
+            if back and (bx, by, bs) < (x, y, s):
+                continue
+            a, b = side_endpoints(cell, side)
+            pygame.draw.line(screen, colour,
+                             grid_to_screen(a[0], a[1], size, cam_x, cam_y),
+                             grid_to_screen(b[0], b[1], size, cam_x, cam_y), 6)
+        pa = side_midpoint((x, y), s)
+        pb = side_midpoint((bx, by), bs)
+        a = grid_to_screen(pa[0], pa[1], size, cam_x, cam_y)
+        b = grid_to_screen(pb[0], pb[1], size, cam_x, cam_y)
+        pygame.draw.line(screen, colour, a, b, 2)
+        pygame.draw.circle(screen, colour, a, 6)  # filled dot at the start
+        if back:
+            pygame.draw.circle(screen, colour, b, 6)  # two-way: a filled dot at both ends
+        else:
+            pygame.draw.circle(screen, colour, b, 8, 2)  # one-way: a ring at the arrival
+
+

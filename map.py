@@ -5,18 +5,14 @@ The format is a 16x16 matrix,
 """
 __author__ = "Joshua Martin"
 
-from math import trunc
-from operator import truediv
-from os import name
+import heapq
 
 import numpy as np
 import json
 import os
-
-from numpy.ma.core import empty, floor
+from portals import neighbor
 
 from helpers import *
-import pygame
 
 chunksize = 16
 
@@ -45,6 +41,7 @@ class Map:
         # (chunk_x, chunk_y) -> {"terrain": array, "north": array, "west": array}
         self.chunks = {}
         self.version = 0
+        self.links = {}  # (x, y, side) -> (bx, by, bside); directional, so no reverse entry
     # ---- co ordinates ----
     @staticmethod
     def split(x, y):
@@ -110,12 +107,22 @@ class Map:
 
     # ---- the following function is used by everything else -----
     def is_blocked(self,x,y,side):
-        dx, dy = DIRECTIONS[side]
-        tx, ty = x+dx, y+dy
-        target = self.get_cell(tx, ty)
+        nx, ny, _ = neighbor(self, x, y, side)
+        target = self.get_cell(nx, ny)
         if target in blocked:
             return True # void water and wall cells blocked
-        return self.edge_of(x,y,side) in blockededge
+        if (x, y, side) in self.links:
+            return False # a portal link opens the passage regardless of the edge
+        return self.edge_of(x, y, side) in blockededge
+
+    def movement_cost(self, x, y, side):
+        """Movement cost to step out of (x, y) through `side`, following portals.
+        Returns None if the step is blocked. walkable=1, difficult terrain=2."""
+        if self.is_blocked(x, y, side):
+            return None
+        nx, ny, _ = neighbor(self, x, y, side)
+        t = self.get_cell(nx, ny)
+        return 2 if t == diff else 1
 
     # ---- FOV math----
     def get_cellCenter(self, x, y):
@@ -226,12 +233,110 @@ class Map:
 
 
     # pathfinding
-    def findpath(self,start,end):
+    def findpath(self, start, end, budget=None):
+        """Dijkstra over the cell graph. Every step goes through Map.neighbor(),
+        so portal links are followed automatically. Terrain cost: walkable 1,
+        difficult terrain 2. `budget` caps the accumulated cost (used for range
+        highlights and click-to-move range checks).
+
+        Returns the path as a list of (x, y) cells from start to end inclusive,
+        or None when end is unreachable or beyond budget."""
         sx, sy = start
         ex, ey = end
+        if (sx, sy) == (ex, ey):
+            return [start]
+        if self.get_cell(ex, ey) in blocked:
+            return None
+
+        def step_cost(x, y):
+            t = self.get_cell(x, y)
+            return 2 if t == diff else 1
+
+        dist = {(sx, sy): 0}
+        prev = {}
+        heap = [(0, sx, sy)]
+        while heap:
+            d, x, y = heapq.heappop(heap)
+            if d != dist.get((x, y)):
+                continue
+            if (x, y) == (ex, ey):
+                break
+            if budget is not None and d >= budget:
+                continue
+            for side in ("N", "S", "E", "W"):
+                if self.is_blocked(x, y, side):
+                    continue
+                nx, ny, _ = neighbor(self, x, y, side)
+                nd = d + step_cost(nx, ny)
+                if budget is not None and nd > budget:
+                    continue
+                if nd < dist.get((nx, ny), float("inf")):
+                    dist[(nx, ny)] = nd
+                    prev[(nx, ny)] = (x, y)
+                    heapq.heappush(heap, (nd, nx, ny))
+
+        if (ex, ey) not in prev:
+            return None
         path = []
+        cur = (ex, ey)
+        while cur != (sx, sy):
+            path.append(cur)
+            cur = prev[cur]
+        path.append((sx, sy))
+        path.reverse()
+        return path
+
+    def reachable(self, start, budget):
+        """Cells reachable from `start` within movement cost `budget`
+        (start itself excluded). Portal steps count normally."""
+        if budget < 1:
+            return set()
+        sx, sy = start
+
+        def step_cost(x, y):
+            t = self.get_cell(x, y)
+            return 2 if t == diff else 1
+
+        dist = {(sx, sy): 0}
+        heap = [(0, sx, sy)]
+        while heap:
+            d, x, y = heapq.heappop(heap)
+            if d != dist.get((x, y)):
+                continue
+            if d >= budget:
+                continue
+            for side in ("N", "S", "E", "W"):
+                if self.is_blocked(x, y, side):
+                    continue
+                nx, ny, _ = neighbor(self, x, y, side)
+                nd = d + step_cost(nx, ny)
+                if nd > budget:
+                    continue
+                if nd < dist.get((nx, ny), float("inf")):
+                    dist[(nx, ny)] = nd
+                    heapq.heappush(heap, (nd, nx, ny))
+        return {c for c in dist if c != (sx, sy)}
 
 
+    #--- Portals ---
+    def add_link(self, x, y, side, bx, by, bside, two_way=True):
+        self.links[(x, y, side)] = (bx, by, bside)
+        if two_way:
+            self.links[(bx, by, bside)] = (x, y, side)
+        self.version += 1
+
+    def remove_link(self, x, y, side):
+        dest = self.links.pop((x, y, side), None)
+        if dest is None:
+            return
+        if self.links.get(dest) == (x, y, side):  # take the partner too, but only if it points back
+            del self.links[dest]
+        self.version += 1
+
+    def side_endpoints(cell, side):
+        x, y = cell
+        return {"N": ((x, y), (x + 1, y)), "S": ((x, y + 1), (x + 1, y + 1)),
+                "W": ((x, y), (x, y + 1)), "E": ((x + 1, y), (x + 1, y + 1))}[side]
 
 
     #--- saving ---
@@ -246,20 +351,26 @@ class Map:
             if empty:
                 continue # dont save empty chunks, waste of space
             data[f"{cx},{cy}"] = {k: v.tolist() for k, v in chunk.items()}
-        writeJsonAtomically(filename, {"chunks": data})
-
+        writeJsonAtomically(filename, {"chunks": data,
+        "links": [[x, y, s, *dest] for (x, y, s), dest in self.links.items()]})
 
     def load(self, filename):
 
         print("loading", filename)
         with open(filename) as f:
-            data = json.load(f)["chunks"]
+            raw = json.load(f)
+            data = raw["chunks"]
+
             self.chunks = {}
             for key, chunk in data.items():
-                cx,cy = (int(n) for n in key.split(","))
+                cx, cy = (int(n) for n in key.split(","))
                 self.chunks[(cx, cy)] = {
                     k: np.array(v, dtype=np.uint8) for k, v in chunk.items()
                 }
+
+            self.links = {}
+            for x, y, s, bx, by, bs in raw.get("links", []):
+                self.links[(x, y, s)] = (bx, by, bs)
         self.version += 1
 
 
@@ -280,6 +391,3 @@ if __name__ == "__main__":
     print(m.is_blocked(17, 1, "W"))          # True: same wall from the other side
     print(m.is_blocked(14, 0, "N"))          # True: void above the room
     print(len(m.chunks), "chunks")
-
-
-    m.save("test_map.json")
