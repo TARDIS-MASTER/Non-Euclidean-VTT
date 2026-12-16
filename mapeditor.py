@@ -14,9 +14,8 @@ from render import background, drawMap, terrainColours, edgeColours, draw_links
 from stamps import copy_region, paste_stamp, clear_region, TRANSFORMS
 from portals import *
 
-
 w, h = 1000, 600          # window size
-PANEL_W = 200
+PANEL_W = 200             # map editor panel width
 BTN_W = 160               # narrower than the panel, to leave room for the scrollbar
 panelColour = (40, 40, 48)
 highlight = (255, 230, 0)
@@ -142,7 +141,6 @@ def update_status():
         status.set_text("link: arrival?" if link_from else "link: departure?")
     else:
         status.set_text(f"paint: {material_label}, side {side_label}")
-
 
 
 def cell_at(pos):
@@ -310,12 +308,12 @@ while running:
                     drag_start = None                     # right-click cancels
                     sel = stamp = stamp_pos = None
             elif mode == "link":
-                x,y = cell_at(event.pos)
+                x, y = cell_at(event.pos)
                 s = nearest_side(event.pos)
                 if event.button == 1:
                     if link_from is None:
-                        link_from = (x,y,s)
-                    elif link_from != (x,y,s):
+                        link_from = (x, y, s)
+                    elif link_from != (x, y, s):
                         snapshot()
                         two_way = not (pygame.key.get_mods() & pygame.KMOD_SHIFT)
                         m.add_link(*link_from, x, y, s, two_way=two_way)
@@ -328,7 +326,7 @@ while running:
                         snapshot()
                         m.remove_link(x, y, s)
                         dirty = True
-                update_status()
+                    update_status()
             elif event.button in (1, 3):
                 snapshot()                     # one undo step per stroke
                 painting = "place" if event.button == 1 else "erase"
@@ -407,7 +405,7 @@ while running:
     draw_links(screen, m, cam_x, cam_y, size)
     if mode == "link" and link_from is not None:
         x, y, s = link_from
-        a, b = side_endpoints((x, y), s)
+        a, b = edge_endpoints((x, y), s)
         pygame.draw.line(screen, highlight,
                          grid_to_screen(a[0], a[1], size, cam_x, cam_y),
                          grid_to_screen(b[0], b[1], size, cam_x, cam_y), 6)

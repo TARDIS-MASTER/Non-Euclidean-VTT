@@ -19,6 +19,11 @@ from map import *
 from render import drawMap, draw_shadows, background, tokenColour, draw_links, cell_visible
 from helpers import pickMapFile, grid_to_screen
 from tokens import *
+import copy
+from collections import Counter
+from types import SimpleNamespace
+from unfold import room_cells, unfold, build
+
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "dm"
 map_path_arg = sys.argv[2] if len(sys.argv) > 2 else None
@@ -29,24 +34,6 @@ MIN_SIZE, MAX_SIZE = 16, 100        # pixels per cell
 PANEL_W = 340                       # DM token-manager panel width
 BTN_W = 200
 
-
-def buildTest():
-    m = Map()
-    for y in range(0, 4):
-        for x in range(14, 20):
-            m.set_cell(x, y, walkable)
-    m.set_cell(15, 2, diff)
-    m.set_cell(18, 1, wall)
-    for x in range(14, 20):
-        m.set_wall(x, 0, "N")
-        m.set_wall(x, 3, "S")
-    for y in range(0, 4):
-        m.set_wall(14, y, "W")
-        m.set_wall(19, y, "E")
-    m.set_wall(16, 3, "S", edoor)
-    m.set_wall(16, 1, "E")
-    print("map Built")
-    return m
 
 
 def main():
@@ -89,6 +76,13 @@ def main():
         print(f"loaded {len(tokens)} tokens from {os.path.basename(tpath)}")
 
     players = [t for t in tokens if t.faction == Faction.Player]
+    # ---- portal unfolding (player view only) ----
+    unfolded = Map()  # one scratch Map reused by build(). Never recreate it: render caches key on its version.
+    used = []  # [(room, transform, depth)] laid out around the anchor room
+    viewers = []  # one stand-in per player, at their closest copy, in the unfolded frame
+    rebuild_key = None
+    last_layout_key = None
+    UNFOLD_DEPTH = 2
 
     size = 40
     # Shift the map right so it starts at the panel's right edge (DM only).
@@ -98,6 +92,7 @@ def main():
     running = True
     dragging = False
     dt = 1 / 60.0
+    shadow_alpha = 255
 
     # ---- free movement mode: when True, movement budget is not enforced.
     free_move = False
@@ -546,9 +541,36 @@ def main():
                     players = [tk for tk in tokens if tk.faction == Faction.Player]
                     last_tmtime = t
 
+            # ---- lay out the rooms connected to the majority room ----
             if players:
-                xs = [t.x + 0.5 for t in players]
-                ys = [t.y + 0.5 for t in players]
+                positions_key = (tuple((p.x, p.y) for p in players), m.version)
+                if positions_key != rebuild_key:
+                    rebuild_key = positions_key
+                    rooms = [r for r in (frozenset(room_cells(m, (p.x, p.y))) for p in players) if r]
+                    if rooms:
+                        anchor = Counter(rooms[::-1]).most_common(1)[0][
+                            0]  # majority room; a tie goes to the last player
+                        layout_key = (anchor, m.version)
+                        if layout_key != last_layout_key:  # re-unfold only if the anchor room or the map changed
+                            last_layout_key = layout_key
+                            used = build(m, unfold(m, next(iter(anchor)), UNFOLD_DEPTH), unfolded)
+                    else:
+                        used, last_layout_key = [], None
+                    viewers = []
+                    for p in players:
+                        copies = [(depth, n, tf.cell((p.x, p.y)))
+                                  for n, (room, tf, depth) in enumerate(used) if (p.x, p.y) in room]
+                        if copies:
+                            _, _, (cx, cy) = min(copies)  # the copy closest to the anchor room
+                            viewers.append(SimpleNamespace(id=p.id, name=p.name, x=cx, y=cy))
+            else:
+                used, viewers = [], []
+                rebuild_key = last_layout_key = None
+
+            cam_src = viewers or players
+            if cam_src:
+                xs = [t.x + 0.5 for t in cam_src]
+                ys = [t.y + 0.5 for t in cam_src]
                 margin = 3  # cells of space around the party
 
                 need_w = (max(xs) - min(xs)) + 2 * margin
@@ -569,17 +591,69 @@ def main():
                 if abs(target_size - size) < 0.5:  size = target_size
 
         # ---- draw ----
+        use_unfolded = mode == "player" and bool(viewers)
+        view_map = unfolded if use_unfolded else m
+        view_players = viewers if use_unfolded else players
         screen.fill(background)
         screen.set_clip(map_rect)
-        drawMap(screen, m, cam_x, cam_y, size, show_chunks, terrain_on=True)
+        drawMap(screen, view_map, cam_x, cam_y, size, show_chunks, terrain_on=True)
         screen.set_clip(None)
         if mode == "dm":
             draw_links(screen, m, cam_x, cam_y, size)
+        mask = None
+        # --- Tokens ---
+        cur_tok = current_token() if mode == "dm" else None
+        if use_unfolded:
+            for token in tokens:
+                for room, tf, depth in used:
+                    if (token.x, token.y) not in room:
+                        continue
+                    cx, cy = tf.cell((token.x, token.y))
+                    if token.faction != Faction.Player and not cell_visible(mask, cx, cy, size, cam_x, cam_y):
+                        continue
+                    ghost = copy.copy(token)  # drawn at the unfolded position; the real token is untouched
+                    ghost.x, ghost.y = cx, cy
+                    ghost.heading = tf.side(token.heading)
+                    ghost.drawToken(screen, size, cam_x, cam_y)
+        else:
+            for token in tokens:
+                # ---- visibility culling ----
+                if mode == "player":
+                    # Player view: player tokens always show; enemies/neutrals only
+                    # if visible in the shadow mask.
+                    if token.faction != Faction.Player:
+                        if not cell_visible(mask, token.x, token.y, size, cam_x, cam_y):
+                            continue
+                elif mode == "dm":
+                    # DM view: everything shows, but tokens hidden in shadow are
+                    # drawn translucent so the DM knows they're obscured.
+                    if mask is not None and not cell_visible(mask, token.x, token.y, size, cam_x, cam_y):
+                        shadow_alpha = 90  # translucent
+                    else:
+                        shadow_alpha = 255
+                else:
+                    shadow_alpha = 255
+
+                sx, sy = token.drawToken(screen, size, cam_x, cam_y)
+                # apply translucency for hidden tokens in DM view
+                if shadow_alpha < 255:
+                    overlay = pygame.Surface((int(size * 0.7), int(size * 0.7)), pygame.SRCALPHA)
+                    overlay.fill((0, 0, 0, 255 - shadow_alpha))
+                    screen.blit(overlay, (int(sx - size * 0.35), int(sy - size * 0.35)))
+                # turn / selection highlight rings
+                if cur_tok is not None and token.id == cur_tok.id:
+                    pygame.draw.circle(screen, (0, 150, 255), (int(sx), int(sy)),
+                                       int(size * 0.45), 3)
+                elif selected is not None and token.id == selected.id:
+                    pygame.draw.circle(screen, (255, 240, 60), (int(sx), int(sy)),
+                                       int(size * 0.45), 3)
 
         mask = None
         if show_shadows:
-            mask = draw_shadows(screen, m, players, size, cam_x, cam_y,
-                                shadow_alpha=255 if mode == "player" else 110, scale=1)
+            if mode == "dm":
+                mask = draw_shadows(screen, view_map, view_players, size, cam_x, cam_y, shadow_alpha=128, scale=1)
+            else:
+                mask = draw_shadows(screen, view_map, view_players, size, cam_x, cam_y, shadow_alpha=255, scale=1)
 
         if mode == "dm" and selected is not None:
             # movement range highlight (respects remaining movement budget)
@@ -610,38 +684,6 @@ def main():
                                         size, cam_x, cam_y)
                 pygame.draw.circle(screen, (255, 240, 60), (int(mx), int(my)), 8, 3)
 
-        cur_tok = current_token() if mode == "dm" else None
-        for token in tokens:
-            # ---- visibility culling ----
-            if mode == "player":
-                # Player view: player tokens always show; enemies/neutrals only
-                # if visible in the shadow mask.
-                if token.faction != Faction.Player:
-                    if not cell_visible(mask, token.x, token.y, size, cam_x, cam_y):
-                        continue
-            elif mode == "dm":
-                # DM view: everything shows, but tokens hidden in shadow are
-                # drawn translucent so the DM knows they're obscured.
-                if mask is not None and not cell_visible(mask, token.x, token.y, size, cam_x, cam_y):
-                    shadow_alpha = 90  # translucent
-                else:
-                    shadow_alpha = 255
-            else:
-                shadow_alpha = 255
-
-            sx, sy = token.drawToken(screen, size, cam_x, cam_y)
-            # apply translucency for hidden tokens in DM view
-            if shadow_alpha < 255:
-                overlay = pygame.Surface((int(size * 0.7), int(size * 0.7)), pygame.SRCALPHA)
-                overlay.fill((0, 0, 0, 255 - shadow_alpha))
-                screen.blit(overlay, (int(sx - size * 0.35), int(sy - size * 0.35)))
-            # turn / selection highlight rings
-            if cur_tok is not None and token.id == cur_tok.id:
-                pygame.draw.circle(screen, (0, 150, 255), (int(sx), int(sy)),
-                                   int(size * 0.45), 3)
-            elif selected is not None and token.id == selected.id:
-                pygame.draw.circle(screen, (255, 240, 60), (int(sx), int(sy)),
-                                   int(size * 0.45), 3)
 
         # ---- initiative order bar at the top (initials) ----
         if mode == "player" and players:
