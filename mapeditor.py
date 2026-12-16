@@ -405,7 +405,7 @@ while running:
     draw_links(screen, m, cam_x, cam_y, size)
     if mode == "link" and link_from is not None:
         x, y, s = link_from
-        a, b = edge_endpoints((x, y), s)
+        a, b = edge_endpoints(x, y, s)
         pygame.draw.line(screen, highlight,
                          grid_to_screen(a[0], a[1], size, cam_x, cam_y),
                          grid_to_screen(b[0], b[1], size, cam_x, cam_y), 6)
