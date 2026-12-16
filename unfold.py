@@ -23,9 +23,6 @@ def room_cells(m, start):
     return seen
 
 
-
-
-
 def unfold(m, anchor_cell, max_depth=2):
     """Returns [(room, transform, depth), ...]: the anchor room plus every room its portals reach."""
     cache = {}
@@ -71,90 +68,64 @@ def unfold(m, anchor_cell, max_depth=2):
 
 
 def build(m, instances, out, max_layers=4):
-    """
-    Fill `out` (a reused Map) with every instance across multiple layers.
-
-    Rooms that overlap in the unfolded frame are placed on different layers,
-    so lower layers show through where upper layers are transparent.
-
-    Returns used: list of (room, tf, depth, layer) tuples.
-    """
+    """Fill `out` (a reused Map) with every instance. Returns the instances that fitted."""
     out.chunks = {}
     out.links = {}
-    owner = {}  # unfolded cell -> layer_id
-    layer_cells = {}  # layer_id -> set of unfolded cells
-    used = []
+    owner, used = {}, []
 
     for n, (room, tf, depth) in enumerate(instances):
         cells = {tf.cell(c) for c in room}
 
-        # Find lowest layer with no overlap
         layer = 0
         while layer < max_layers:
-            overlap = any(c in owner and owner[c] == layer for c in cells)
+            overlap = False
+            for c in cells:
+                if c in owner and owner[c] == layer:
+                    overlap = True
+                    break
             if not overlap:
                 break
-            layer += 1
+            layer+=1
 
         if layer >= max_layers:
             print(f"room {n} exceeds max layers {max_layers}, skipping")
             continue
 
-        # Assign cells to this layer
         for c in cells:
             owner[c] = layer
 
-        # Track which cells are on which layer
-        if layer not in layer_cells:
-            layer_cells[layer] = set()
-        layer_cells[layer].update(cells)
+        used.append((room, tf, depth))
 
-        used.append((room, tf, depth, layer))
-
-        # Write terrain to output map at unfolded coordinates
         for c in cells:
             nx, ny = c
-            out.set_cell(nx, ny, m.get_cell(*c))  # c is main-map cell from room set
-
-        # Copy edges (simplified - use main map edges at unfolded position)
-        for c in cells:
-            nx, ny = c
+            out.set_cell(nx, ny, m.get_cell(*c))
             for side in "NSEW":
                 v = m.edge_of(nx, ny, side)
                 if v:
                     out.set_wall(nx, ny, tf.side(side), v)
-
-    # Build exits from links (unchanged)
-    exits = set()
-    for room, tf, depth, layer in used:
+    exits = set()  # portal doorways, in the unfolded frame
+    for room, tf, depth in used:
         for (x, y) in room:
             for side in "NSEW":
                 if (x, y, side) in m.links:
                     exits.add((tf.cell((x, y)), tf.side(side)))
 
-    # Set walls between layers (shared edges become walls)
     for (cx, cy), n in owner.items():
         for side, (dx, dy) in SIDE_DIR.items():
             nb = (cx + dx, cy + dy)
-            if nb in owner and owner[nb] != n:
-                if out.edge_of(cx, cy, side) not in [ewall, None]:
-                    out.set_wall(cx, cy, side, ewall)
-
-    # Second pass: wall cells around each room
-    for room, tf, depth, layer in used:
+            if owner.get(nb, n) == n:  # not owned, or the same room instance
+                continue
+            if ((cx, cy), side) in exits or (nb, OPPOSITE[side]) in exits:
+                continue  # the doorway itself stays open
+            if out.edge_of(cx, cy, side) not in visionblockingedge:
+                out.set_wall(cx, cy, side, ewall)
+    for room, tf, depth in used:                    # second pass: the wall cells around each room
         for (x, y) in room:
             for dx, dy in SIDE_DIR.values():
                 nb = (x + dx, y + dy)
-                if nb in room:
+                if nb in room or m.get_cell(*nb) == void:
                     continue
-                if nb in owner and owner[nb] != layer:
-                    continue
-                if m.get_cell(*nb) == void:
-                    continue
-                nb_unfolded = tf.cell(nb)
-                if nb_unfolded is not None:
-                    nx, ny = nb_unfolded
-                    if out.get_cell(nx, ny) == void:
-                        out.set_cell(nx, ny, m.get_cell(*nb))
-
-    return used, layer_cells  # <-- CRITICAL: return both
+                c = tf.cell(nb)
+                if c not in owner and out.get_cell(*c) == void:
+                    out.set_cell(c[0], c[1], m.get_cell(*nb))
+    return used
