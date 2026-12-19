@@ -1,0 +1,17 @@
+{
+  "container": {
+    "type": "panel",
+    "id": "player_top_bar",
+    "rect": [0, 0, 1920, 40],
+    "object_id": "#top_bar"
+  },
+  "elements": [
+    {
+      "type": "label",
+      "id": "initiative_bar",
+      "text": "",
+      "rect": [10, 6, 1900, 28],
+      "object_id": "#initiative_bar"
+    }
+  ]
+}

@@ -1,0 +1,294 @@
+{
+  "container": {
+    "type": "panel",
+    "id": "main_panel",
+    "rect": [0, 0, 200, 600],
+    "object_id": "#main_panel",
+    "children": [
+      {
+        "type": "scroll_container",
+        "id": "scroll_container",
+        "rect": [0, 0, 200, 560],
+        "object_id": "#scroll_container",
+        "layout_start_y": 0
+      }
+    ]
+  },
+  "elements": [
+    {
+      "type": "label",
+      "id": "lbl_mode",
+      "text": "Mode",
+      "rect": [0, 0, 160, 24],
+      "auto_y": true,
+      "margin": 8,
+      "object_id": "#section_label"
+    },
+    {
+      "type": "button",
+      "id": "btn_mode_paint",
+      "text": "Paint",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Paint cells or edges (L-click place, R-click erase)",
+      "action": "mode_paint"
+    },
+    {
+      "type": "button",
+      "id": "btn_mode_room",
+      "text": "Room",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Drag a rectangle: floor inside, edge walls around it",
+      "action": "mode_room"
+    },
+    {
+      "type": "button",
+      "id": "btn_mode_select",
+      "text": "Select",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Drag to select a region, then rotate or flip it",
+      "action": "mode_select"
+    },
+    {
+      "type": "button",
+      "id": "btn_mode_link",
+      "text": "Link",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Click a departure side, then an arrival side (one-way portal)",
+      "action": "mode_link"
+    },
+    {
+      "type": "label",
+      "id": "lbl_material",
+      "text": "Material",
+      "rect": [0, 0, 160, 24],
+      "auto_y": true,
+      "margin": 8,
+      "object_id": "#section_label"
+    },
+    {
+      "type": "button",
+      "id": "btn_mat_floor",
+      "text": "Floor",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Walkable floor",
+      "action": "material_floor"
+    },
+    {
+      "type": "button",
+      "id": "btn_mat_wall",
+      "text": "Wall",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Solid wall cell",
+      "action": "material_wall"
+    },
+    {
+      "type": "button",
+      "id": "btn_mat_difficult",
+      "text": "Difficult",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Difficult terrain",
+      "action": "material_difficult"
+    },
+    {
+      "type": "button",
+      "id": "btn_mat_water",
+      "text": "Water",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Water",
+      "action": "material_water"
+    },
+    {
+      "type": "button",
+      "id": "btn_mat_void",
+      "text": "Void",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Erase the cell",
+      "action": "material_void"
+    },
+    {
+      "type": "button",
+      "id": "btn_mat_ewall",
+      "text": "Edge wall",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Wall on an edge",
+      "action": "material_ewall"
+    },
+    {
+      "type": "button",
+      "id": "btn_mat_edoor",
+      "text": "Door",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Door on an edge",
+      "action": "material_edoor"
+    },
+    {
+      "type": "button",
+      "id": "btn_mat_edooropen",
+      "text": "Open door",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Open door",
+      "action": "material_edooropen"
+    },
+    {
+      "type": "button",
+      "id": "btn_mat_window",
+      "text": "Window",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Window on an edge",
+      "action": "material_window"
+    },
+    {
+      "type": "button",
+      "id": "btn_mat_clear",
+      "text": "Clear edge",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Remove an edge",
+      "action": "material_clear"
+    },
+    {
+      "type": "label",
+      "id": "lbl_side",
+      "text": "Side (edges)",
+      "rect": [0, 0, 160, 24],
+      "auto_y": true,
+      "margin": 8,
+      "object_id": "#section_label"
+    },
+    {
+      "type": "button",
+      "id": "btn_side_auto",
+      "text": "Auto",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Nearest side to the mouse",
+      "action": "side_auto"
+    },
+    {
+      "type": "button",
+      "id": "btn_side_north",
+      "text": "North",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "North edge",
+      "action": "side_north"
+    },
+    {
+      "type": "button",
+      "id": "btn_side_south",
+      "text": "South",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "South edge",
+      "action": "side_south"
+    },
+    {
+      "type": "button",
+      "id": "btn_side_east",
+      "text": "East",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "East edge",
+      "action": "side_east"
+    },
+    {
+      "type": "button",
+      "id": "btn_side_west",
+      "text": "West",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "West edge",
+      "action": "side_west"
+    },
+    {
+      "type": "label",
+      "id": "lbl_transform",
+      "text": "Transform",
+      "rect": [0, 0, 160, 24],
+      "auto_y": true,
+      "margin": 8,
+      "object_id": "#section_label"
+    },
+    {
+      "type": "button",
+      "id": "btn_tf_cw",
+      "text": "Rotate CW",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Rotate the selection 90° clockwise",
+      "action": "transform_cw"
+    },
+    {
+      "type": "button",
+      "id": "btn_tf_ccw",
+      "text": "Rotate CCW",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Rotate the selection 90° anticlockwise",
+      "action": "transform_ccw"
+    },
+    {
+      "type": "button",
+      "id": "btn_tf_fh",
+      "text": "Flip H",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Mirror the selection left-right",
+      "action": "transform_fh"
+    },
+    {
+      "type": "button",
+      "id": "btn_tf_fv",
+      "text": "Flip V",
+      "rect": [0, 0, 160, 30],
+      "auto_y": true,
+      "margin": 2,
+      "tool_tip_text": "Mirror the selection top-bottom",
+      "action": "transform_fv"
+    },
+    {
+      "type": "label",
+      "id": "lbl_status",
+      "text": "Ready",
+      "rect": [0, 0, 190, 40],
+      "auto_y": true,
+      "margin": 8,
+      "object_id": "#status_label"
+    }
+  ]
+}

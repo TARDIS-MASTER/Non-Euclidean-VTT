@@ -1,10 +1,10 @@
-"""mapviewer.py - DM and player map viewers.
+"""
+mapviewer.py - DM and player map viewers.
 
 DM mode:  top-down map + token manager panel on the left.
 Player mode: fullscreen on second monitor, camera follows the party.
 
-The two modes coordinate through files: the DM view writes the token file,
-the player view polls its modification time.
+UI is now driven by viewer_dm_ui.json / viewer_player_ui.json via ui_manager.py
 """
 import math
 import os
@@ -17,38 +17,49 @@ import pygame_gui
 
 from map import *
 from render import drawMap, draw_shadows, background, tokenColour, draw_links, cell_visible
-from helpers import pickMapFile, grid_to_screen
+from helpers import pickMapFile, grid_to_screen, clamp
 from tokens import *
 import copy
 from collections import Counter
 from types import SimpleNamespace
 from unfold import room_cells, unfold, build
+from ui_manager import UIManager
 
 
-mode = sys.argv[1] if len(sys.argv) > 1 else "dm"
-map_path_arg = sys.argv[2] if len(sys.argv) > 2 else None
-print("mode is", mode)
+# Arguments: mapviewer.py <map_path> <mode>
+# Default to dm mode if not specified
+if len(sys.argv) >= 3:
+    map_path_arg = sys.argv[1]
+    mode = sys.argv[2]
+elif len(sys.argv) == 2:
+    map_path_arg = sys.argv[1]
+    mode = "dm"
+else:
+    map_path_arg = None
+    mode = "dm"
+print("mode is", mode, "map:", map_path_arg)
 
 
-MIN_SIZE, MAX_SIZE = 16, 100        # pixels per cell
-PANEL_W = 340                       # DM token-manager panel width
+MIN_SIZE, MAX_SIZE = 16, 100
+PANEL_W = 340
 BTN_W = 200
-
 
 
 def main():
     print("Getting map")
     path = pickMapFile()
 
-
-
     pygame.init()
     if mode == "player":
-        screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN, display=1)
+        # Try second monitor, fallback to primary
+        try:
+            screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN, display=1)
+        except:
+            screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
         pygame.mouse.set_visible(False)
     else:
-        # DM view: map area plus token-manager panel on the left.
         screen = pygame.display.set_mode((1000 + PANEL_W, 700))
+    pygame.display.set_caption(f"VTT - {'DM View' if mode == 'dm' else 'Player View'}")
     clock = pygame.time.Clock()
 
     screen_w, screen_h = screen.get_size()
@@ -61,10 +72,9 @@ def main():
     selected = None
     tpath = tokens_path(path)
 
-    # ---- load tokens: prefer the map's .tokens.json, fall back to tokens.json defaults.
+    # ---- Load tokens ----
     tokens = load_tokens(tpath) or []
     if not tokens:
-        # fall back to the starter party file next to this script
         default_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tokens.json")
         default_tokens = load_tokens(default_path) or []
         if default_tokens:
@@ -76,16 +86,16 @@ def main():
         print(f"loaded {len(tokens)} tokens from {os.path.basename(tpath)}")
 
     players = [t for t in tokens if t.faction == Faction.Player]
-    # ---- portal unfolding (player view only) ----
-    unfolded = Map()  # one scratch Map reused by build(). Never recreate it: render caches key on its version.
-    used = []  # [(room, transform, depth)] laid out around the anchor room
-    viewers = []  # one stand-in per player, at their closest copy, in the unfolded frame
+
+    # ---- Portal unfolding (player view only) ----
+    unfolded = Map()
+    used = []
+    viewers = []
     rebuild_key = None
     last_layout_key = None
     UNFOLD_DEPTH = 4
 
     size = 40
-    # Shift the map right so it starts at the panel's right edge (DM only).
     cam_x, cam_y = (12 * size - PANEL_W, -2 * size) if mode == "dm" else (12 * size, -2 * size)
     show_chunks = True
     show_shadows = True
@@ -94,7 +104,6 @@ def main():
     dt = 1 / 60.0
     shadow_alpha = 255
 
-    # ---- free movement mode: when True, movement budget is not enforced.
     free_move = False
 
     map_rect = pygame.Rect(PANEL_W, 0, screen_w - PANEL_W, screen_h) if mode == "dm" \
@@ -105,14 +114,14 @@ def main():
                 math.floor((pos[1] + cam_y) / size))
 
     # click-to-move state
-    move_target = None          # (x, y) cell the selected token is moving toward
-    preview_path = []           # path from selected token to the hovered cell
-    preview_target = None       # last cell preview_path was computed for
-    reach_cache = None          # ((x, y, remaining, version), set of reachable cells)
-    last_tmtime = None          # token-file mtime last seen in player mode
+    move_target = None
+    preview_path = []
+    preview_target = None
+    reach_cache = None
+    last_tmtime = None
 
-    # ---- turn order ----
-    turn_index = 0              # index into the initiative-sorted turn order
+    # ---- Turn order ----
+    turn_index = 0
 
     def turn_order():
         return sorted(tokens, key=lambda t: -t.initiative)
@@ -123,177 +132,187 @@ def main():
             return None
         return order[turn_index % len(order)]
 
-    # ---- DM token-manager UI ----
-    manager = None
-    roster_text_box = None
-    sel_label = None
-    stat_label = None
-    hp_entry = None
-    init_entry = None
-    speed_entry = None
-    btn_new = btn_next = btn_del = btn_apply = btn_free_move = None
-    # new-token creation state
-    new_token_mode = False            # True when waiting for a map click to place
-    new_token_pending = None          # pending token data waiting for map placement
-    new_token_name_entry = None       # UITextEntryLine for the name
-    new_token_faction_menu = None     # UIDropDownMenu for faction
-    btn_new_confirm = btn_new_cancel = None
+    # ---- UI Manager (DM only) ----
+    ui = None
+    new_token_mode = False
+    new_token_pending = None
 
     if mode == "dm":
-        manager = pygame_gui.UIManager((screen_w, screen_h))
-        panel = pygame_gui.elements.UIPanel(
-            pygame.Rect(0, 0, PANEL_W, screen_h), manager=manager)
-
-        # Everything inside the panel lives in a scrolling container so the
-        # whole UI fits regardless of screen height.
-        scroll = pygame_gui.elements.UIScrollingContainer(
-            pygame.Rect(0, 0, PANEL_W, screen_h), manager=manager,
-            container=panel)
-
-        # Roster text box (multi-line, scrollable).
-        # UITextBox handles wrapping and scrolling natively, unlike UILabel.
-        roster_text_box = pygame_gui.elements.UITextBox(
-            html_text="",
-            relative_rect=pygame.Rect(10, 10, PANEL_W - 30, 260),
-            manager=manager,
-            container=scroll)
-
-        sel_label = pygame_gui.elements.UILabel(
-            pygame.Rect(10, 280, PANEL_W - 20, 22), "Selected: none",
-            manager=manager, container=scroll)
-
-        stat_label = pygame_gui.elements.UILabel(
-            pygame.Rect(10, 306, PANEL_W - 20, 60), "", manager=manager,
-            container=scroll)
-
-        # ---- direct value entry fields ----
-        entry_y = 395
-        pygame_gui.elements.UILabel(
-            pygame.Rect(10, entry_y, 60, 20), "HP:", manager=manager,
-            container=scroll)
-        hp_entry = pygame_gui.elements.UITextEntryLine(
-            pygame.Rect(70, entry_y - 4, 100, 24), manager=manager,
-            container=scroll)
-
-        pygame_gui.elements.UILabel(
-            pygame.Rect(10, entry_y + 34, 60, 20), "Init:", manager=manager,
-            container=scroll)
-        init_entry = pygame_gui.elements.UITextEntryLine(
-            pygame.Rect(70, entry_y + 30, 100, 24), manager=manager,
-            container=scroll)
-
-        pygame_gui.elements.UILabel(
-            pygame.Rect(10, entry_y + 68, 60, 20), "Spd:", manager=manager,
-            container=scroll)
-        speed_entry = pygame_gui.elements.UITextEntryLine(
-            pygame.Rect(70, entry_y + 64, 100, 24), manager=manager,
-            container=scroll)
-
-        btn_apply = pygame_gui.elements.UIButton(
-            pygame.Rect(180, entry_y + 64, 140, 24), "Apply", manager=manager,
-            container=scroll)
-
-        btn_y = entry_y + 110
-        btn_new = pygame_gui.elements.UIButton(
-            pygame.Rect(10, btn_y, BTN_W, 30), "New Enemy", manager=manager,
-            container=scroll)
-        btn_next = pygame_gui.elements.UIButton(
-            pygame.Rect(10, btn_y + 36, BTN_W, 30), "Next Turn", manager=manager,
-            container=scroll)
-        btn_del = pygame_gui.elements.UIButton(
-            pygame.Rect(10, btn_y + 72, BTN_W, 30), "Delete Selected", manager=manager,
-            container=scroll)
-
-        # New-token creation fields (hidden until "New Enemy" is clicked).
-        new_token_label = pygame_gui.elements.UILabel(
-            pygame.Rect(10, btn_y + 148, BTN_W, 20), "New token name:",
-            manager=manager, container=scroll)
-        new_token_name_entry = pygame_gui.elements.UITextEntryLine(
-            pygame.Rect(10, btn_y + 168, BTN_W, 24),
-            manager=manager, container=scroll)
-        new_token_name_entry.set_text("Goblin")
-
-        pygame_gui.elements.UILabel(
-            pygame.Rect(10, btn_y + 196, BTN_W, 20), "Faction:",
-            manager=manager, container=scroll)
-        new_token_faction_menu = pygame_gui.elements.UIDropDownMenu(
-            options_list=[f.name for f in Faction],
-            starting_option="Monster",
-            relative_rect=pygame.Rect(10, btn_y + 216, BTN_W, 24),
-            manager=manager, container=scroll)
-
-        btn_new_confirm = pygame_gui.elements.UIButton(
-            pygame.Rect(10, btn_y + 244, 100, 24), "Place on map", manager=manager,
-            container=scroll)
-        btn_new_cancel = pygame_gui.elements.UIButton(
-            pygame.Rect(120, btn_y + 244, 100, 24), "Cancel", manager=manager,
-            container=scroll)
-
-        # Hide the new-token fields until needed.
-        for el in (new_token_label, new_token_name_entry,
-                   new_token_faction_menu, btn_new_confirm, btn_new_cancel):
-            el.hide()
-
-        btn_free_move = pygame_gui.elements.UIButton(
-            pygame.Rect(10, btn_y + 276, BTN_W, 30), "Free Move: OFF", manager=manager,
-            container=scroll)
-
-        # Total content height so the scroll container knows how far to scroll.
-        scroll.set_scrollable_area_dimensions((PANEL_W - 10, btn_y + 310))
+        ui = UIManager((screen_w, screen_h))
+        ui.build_from_json(os.path.join(os.path.dirname(__file__), "viewer_dm_ui.json"))
 
     def save_tokens_now():
         save_tokens(tpath, tokens)
 
     def refresh_ui():
         """Redraw the roster and selected-token stats."""
-        if stat_label is None or roster_text_box is None:
-            return  # player mode has no token-manager UI
+        if mode != "dm" or ui is None:
+            return
         order = turn_order()
         cur = current_token()
         lines = []
         for t in tokens:
-            mark = " <<TURN>>" if cur is not None and t.id == cur.id else ""
+            # Escape HTML to prevent <<TURN>> being parsed as a tag
+            mark = " &lt;&lt;TURN&gt;&gt;" if cur is not None and t.id == cur.id else ""
             faction_short = t.faction.name[:1].upper()
-            lines.append(
-                f"{t.name} [{faction_short}]{mark}")
-            lines.append(
-                f"   HP: {t.hp}/{t.max_hp}   Init: {t.initiative}   "
-                f"Spd: {t.speed}   Mov: {t.moved}")
-            lines.append("")  # blank line between tokens
+            lines.append(f"{t.name} [{faction_short}]{mark}")
+            lines.append(f"   HP: {t.hp}/{t.max_hp}   Init: {t.initiative}   Spd: {t.speed}   Mov: {t.moved}")
+            lines.append("")
         roster_text = "\n".join(lines) if lines else "(no tokens)"
-        roster_text_box.set_text(roster_text)
+        ui.set_element_text("roster_text", roster_text)
 
         if selected is not None:
-            sel_label.set_text(f"Selected: {selected.name}")
-            stat_label.set_text(
+            ui.set_element_text("sel_label", f"Selected: {selected.name}")
+            ui.set_element_text("stat_label",
                 f"HP {selected.hp}/{selected.max_hp}\n"
                 f"Init {selected.initiative}  Spd {selected.speed}\n"
                 f"Moved {selected.moved} / {selected.speed}\n"
                 f"Pos ({selected.x},{selected.y})")
-            hp_entry.set_text(str(selected.hp))
-            init_entry.set_text(str(selected.initiative))
-            speed_entry.set_text(str(selected.speed))
-            btn_del.enable()
+            ui.set_element_text("hp_entry", str(selected.hp))
+            ui.set_element_text("init_entry", str(selected.initiative))
+            ui.set_element_text("speed_entry", str(selected.speed))
+            ui.enable_element("btn_delete")
         else:
-            sel_label.set_text("Selected: none (click a token)")
-            hp_entry.set_text("")
-            init_entry.set_text("")
-            speed_entry.set_text("")
-            btn_del.disable()
+            ui.set_element_text("sel_label", "Selected: none (click a token)")
+            ui.set_element_text("hp_entry", "")
+            ui.set_element_text("init_entry", "")
+            ui.set_element_text("speed_entry", "")
+            ui.disable_element("btn_delete")
 
     if mode == "dm":
         refresh_ui()
 
+    # ---- UI Handlers ----
+    def handle_new_enemy(event):
+        nonlocal new_token_mode, new_token_pending
+        new_token_mode = True
+        new_token_pending = None
+        ui.show_element("new_token_lbl_name")
+        ui.show_element("new_token_name")
+        ui.show_element("new_token_lbl_faction")
+        ui.show_element("new_token_faction")
+        ui.show_element("btn_new_confirm")
+        ui.show_element("btn_new_cancel")
+        print("DEBUG: new token placement mode - click map to place")
+
+    def handle_new_token_confirm(event):
+        nonlocal new_token_mode, new_token_pending
+        if new_token_mode:
+            name = ui.get_element_text("new_token_name").strip() or "Goblin"
+            faction_name = ui.get_element_text("new_token_faction")
+            if not faction_name:
+                faction_name = "Monster"
+            faction = Faction[faction_name]
+            faction_colours = {
+                "Player": (0, 120, 255),
+                "Neutral": (200, 200, 200),
+                "Monster": (200, 50, 50),
+                "AEGIS": (50, 200, 50),
+                "Whispered": (200, 50, 200),
+            }
+            colour = faction_colours.get(faction_name, (200, 200, 200))
+            new_token_pending = {
+                "name": name,
+                "faction": faction,
+                "colour": colour,
+            }
+            print(f"DEBUG: token '{name}' [{faction_name}] ready - click map to place")
+        # Hide input fields; map click will finalize
+        ui.hide_element("new_token_lbl_name")
+        ui.hide_element("new_token_name")
+        ui.hide_element("new_token_lbl_faction")
+        ui.hide_element("new_token_faction")
+        ui.hide_element("btn_new_confirm")
+        ui.hide_element("btn_new_cancel")
+
+    def handle_new_token_cancel(event):
+        nonlocal new_token_mode, new_token_pending
+        new_token_mode = False
+        new_token_pending = None
+        ui.hide_element("new_token_lbl_name")
+        ui.hide_element("new_token_name")
+        ui.hide_element("new_token_lbl_faction")
+        ui.hide_element("new_token_faction")
+        ui.hide_element("btn_new_confirm")
+        ui.hide_element("btn_new_cancel")
+        print("DEBUG: new token cancelled")
+
+    def handle_next_turn(event):
+        nonlocal turn_index, selected
+        turn_index += 1
+        cur = current_token()
+        if cur is not None:
+            cur.reset_turn()
+        selected = cur
+        save_tokens_now()
+        refresh_ui()
+        print("turn:", cur.name if cur else "none")
+
+    def handle_delete_selected(event):
+        nonlocal selected, turn_index, tokens
+        if selected is not None:
+            tokens.remove(selected)
+            turn_index = max(0, min(turn_index, len(turn_order()) - 1)) if tokens else 0
+            selected = None
+            save_tokens_now()
+            refresh_ui()
+            print("DEBUG: token deleted")
+
+    def handle_toggle_free_move(event):
+        nonlocal free_move
+        free_move = not free_move
+        ui.set_element_text("btn_free_move", "Free Move: ON" if free_move else "Free Move: OFF")
+        print("free movement:", "ON" if free_move else "OFF")
+
+    def handle_apply_stats(event):
+        nonlocal selected
+        if selected is not None:
+            ok = False
+            try:
+                selected.hp = int(ui.get_element_text("hp_entry"))
+                ok = True
+            except ValueError:
+                pass
+            try:
+                selected.initiative = int(ui.get_element_text("init_entry"))
+                ok = True
+            except ValueError:
+                pass
+            try:
+                selected.speed = int(ui.get_element_text("speed_entry"))
+                ok = True
+            except ValueError:
+                pass
+            if ok:
+                save_tokens_now()
+                refresh_ui()
+                print(f"applied stats to {selected.name}")
+            else:
+                print("apply failed: no valid numeric fields")
+
+    if mode == "dm":
+        ui.register_handlers({
+            "new_enemy": handle_new_enemy,
+            "new_token_confirm": handle_new_token_confirm,
+            "new_token_cancel": handle_new_token_cancel,
+            "next_turn": handle_next_turn,
+            "delete_selected": handle_delete_selected,
+            "toggle_free_move": handle_toggle_free_move,
+            "apply_stats": handle_apply_stats,
+        })
+
+    # ---------------------------------------------------------------- Main Loop
     while running:
         mouse_pos = pygame.mouse.get_pos()
         over_map = map_rect.collidepoint(mouse_pos)
+
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
                 continue
 
-            if mode == "dm":
-                manager.process_events(event)
+            if mode == "dm" and ui:
+                ui_handled = ui.process_event(event)
 
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
@@ -304,16 +323,16 @@ def main():
                     elif event.key == pygame.K_f:
                         show_shadows = not show_shadows
                     elif event.key == pygame.K_t:
-                        # toggle free movement mode on/off
                         free_move = not free_move
-                        if btn_free_move is not None:
-                            btn_free_move.set_text("Free Move: ON" if free_move else "Free Move: OFF")
+                        if ui:
+                            ui.set_element_text("btn_free_move", "Free Move: ON" if free_move else "Free Move: OFF")
                         print("free movement:", "ON" if free_move else "OFF")
                     elif event.key in SIDE_KEYS and selected is not None:
                         if selected.try_step(m, SIDE_KEYS[event.key], free_move=free_move):
                             save_tokens_now()
                             move_target = None
                             preview_path = []
+
             elif mode == "dm":
                 if event.type == pygame.MOUSEWHEEL and over_map:
                     gx = (mouse_pos[0] + cam_x) / size
@@ -328,25 +347,14 @@ def main():
                     cell = (x, y)
                     if event.button == 1:
                         if new_token_mode and new_token_pending is not None:
-                            # Place the new token at the clicked cell.
                             p = new_token_pending
-                            new_t = Token(
-                                p["name"], p["faction"], p["colour"],
-                                cell[0], cell[1],
-                            )
+                            new_t = Token(p["name"], p["faction"], p["colour"], cell[0], cell[1])
                             tokens.append(new_t)
                             selected = new_t
                             new_token_mode = False
                             new_token_pending = None
-                            new_token_label.hide()
-                            new_token_name_entry.hide()
-                            new_token_faction_menu.hide()
-                            btn_new_confirm.hide()
-                            btn_new_cancel.hide()
                             save_tokens_now()
                             refresh_ui()
-                            if manager is not None:
-                                manager.update(0)
                             print(f"DEBUG: placed {new_t.name} at {cell}")
                         else:
                             selected = next((t for t in tokens if (t.x, t.y) == cell), None)
@@ -358,13 +366,10 @@ def main():
                             else:
                                 print(f"no token at cell {cell}")
                         refresh_ui()
-                        if manager is not None:
-                            manager.update(0)
                     elif event.button == 2:
                         dragging = True
                     elif event.button == 3 and selected is not None:
                         if free_move:
-                            # free movement: walk the full path, no budget limit
                             route = m.findpath((selected.x, selected.y), cell)
                         else:
                             remaining = selected.remaining()
@@ -372,8 +377,7 @@ def main():
                             if cell not in reach:
                                 route = None
                             else:
-                                route = m.findpath((selected.x, selected.y), cell,
-                                                   budget=remaining)
+                                route = m.findpath((selected.x, selected.y), cell, budget=remaining)
 
                         if route and len(route) > 1:
                             cur_cell = (selected.x, selected.y)
@@ -382,8 +386,7 @@ def main():
                                 for side in ("N", "S", "E", "W"):
                                     nx, ny, _ = neighbor(m, *cur_cell, side)
                                     if (nx, ny) == nxt:
-                                        if selected.try_step(m, side,
-                                                             free_move=free_move):
+                                        if selected.try_step(m, side, free_move=free_move):
                                             moved_any = True
                                         break
                                 cur_cell = nxt
@@ -393,12 +396,12 @@ def main():
                                 preview_path = []
                                 preview_target = None
                                 refresh_ui()
-                                if manager is not None:
-                                    manager.update(0)
                                 print("moved", selected.name, "to", cell)
+
                 elif event.type == pygame.MOUSEBUTTONUP:
                     if event.button == 2:
                         dragging = False
+
                 elif event.type == pygame.MOUSEMOTION:
                     if dragging:
                         cam_x -= event.rel[0]
@@ -413,145 +416,31 @@ def main():
                                     preview_path = []
                                 else:
                                     budget = 9999 if free_move else selected.remaining()
-                                    preview_path = m.findpath(
-                                        (selected.x, selected.y), cell,
-                                        budget=budget) or []
+                                    preview_path = m.findpath((selected.x, selected.y), cell, budget=budget) or []
 
-            # ---- token-manager button actions (DM) ----
-            if mode == "dm" and event.type == pygame.USEREVENT:
-                ui_type = getattr(event, 'user_type', event.type)
-                if ui_type == pygame_gui.UI_BUTTON_PRESSED:
-                    print(f"DEBUG button pressed: {event.ui_element}")
-                    if event.ui_element == btn_new:
-                        # Enter new-token placement mode: show fields, wait for map click.
-                        new_token_mode = True
-                        new_token_label.show()
-                        new_token_name_entry.show()
-                        new_token_faction_menu.show()
-                        btn_new_confirm.show()
-                        btn_new_cancel.show()
-                        print("DEBUG: new token placement mode - click map to place")
-                    elif event.ui_element == btn_new_confirm:
-                        if new_token_mode:
-                            name = new_token_name_entry.get_text().strip() or "Goblin"
-                            faction_name = new_token_faction_menu.selected_option
-                            # pygame_gui may return a tuple (option, option) in some versions
-                            if isinstance(faction_name, tuple):
-                                faction_name = faction_name[0]
-                            faction = Faction[faction_name]
-                            # Color by faction
-                            faction_colours = {
-                                "Player": (0, 120, 255),
-                                "Neutral": (200, 200, 200),
-                                "Monster": (200, 50, 50),
-                                "AEGIS": (50, 200, 50),
-                                "Whispered": (200, 50, 200),
-                            }
-                            colour = faction_colours.get(faction_name, (200, 200, 200))
-                            # Will be placed on next map click; pre-create with pending flag
-                            new_token_pending = {
-                                "name": name,
-                                "faction": faction,
-                                "colour": colour,
-                            }
-                            print(f"DEBUG: token '{name}' [{faction_name}] ready - click map to place")
-                        # Keep placement mode active so the next map click places the token.
-                        # Only hide the input fields; the map click will finalize placement.
-                        new_token_label.hide()
-                        new_token_name_entry.hide()
-                        new_token_faction_menu.hide()
-                        btn_new_confirm.hide()
-                        btn_new_cancel.hide()
-                        if manager is not None:
-                            manager.update(0)
-                    elif event.ui_element == btn_new_cancel:
-                        new_token_mode = False
-                        new_token_label.hide()
-                        new_token_name_entry.hide()
-                        new_token_faction_menu.hide()
-                        btn_new_confirm.hide()
-                        btn_new_cancel.hide()
-                        print("DEBUG: new token cancelled")
-                        if manager is not None:
-                            manager.update(0)
-                    elif event.ui_element == btn_next:
-                        turn_index += 1
-                        cur = current_token()
-                        if cur is not None:
-                            cur.reset_turn()
-                        selected = cur
-                        save_tokens_now()
-                        refresh_ui()
-                        if manager is not None:
-                            manager.update(0)
-                        print("turn:", cur.name if cur else "none")
-                        print("DEBUG: next turn")
-                    elif event.ui_element == btn_del and selected is not None:
-                        tokens.remove(selected)
-                        turn_index = max(0, min(turn_index, len(turn_order()) - 1)) if tokens else 0
-                        selected = None
-                        save_tokens_now()
-                        refresh_ui()
-                        if manager is not None:
-                            manager.update(0)
-                        print("DEBUG: token deleted")
-                    elif event.ui_element == btn_free_move:
-                        free_move = not free_move
-                        btn_free_move.set_text("Free Move: ON" if free_move else "Free Move: OFF")
-                        print("free movement:", "ON" if free_move else "OFF")
-                        print("DEBUG: free move toggled")
-                    elif event.ui_element == btn_apply and selected is not None:
-                        ok = False
-                        try:
-                            selected.hp = int(hp_entry.get_text())
-                            ok = True
-                        except ValueError:
-                            pass
-                        try:
-                            selected.initiative = int(init_entry.get_text())
-                            ok = True
-                        except ValueError:
-                            pass
-                        try:
-                            selected.speed = int(speed_entry.get_text())
-                            ok = True
-                        except ValueError:
-                            pass
-                        if ok:
-                            save_tokens_now()
-                            refresh_ui()
-                            if manager is not None:
-                                manager.update(0)
-                            print(f"applied stats to {selected.name}")
-                        else:
-                            print("apply failed: no valid numeric fields")
-                elif ui_type == pygame_gui.UI_TEXT_ENTRY_CHANGED:
-                    pass  # values applied via the Apply button
-
+        # ---- Player mode: poll token file ----
         if mode == "player":
-            # each frame, reload the token file if the DM view changed it
             try:
                 t = os.path.getmtime(tpath)
             except OSError:
-                t = None  # file doesn't exist yet
+                t = None
             if t is not None and t != last_tmtime:
                 new = load_tokens(tpath)
-                if new is not None:  # only accept a good read
+                if new is not None:
                     tokens = new
                     players = [tk for tk in tokens if tk.faction == Faction.Player]
                     last_tmtime = t
 
-            # ---- lay out the rooms connected to the majority room ----
+            # ---- Unfold rooms for player view ----
             if players:
                 positions_key = (tuple((p.x, p.y) for p in players), m.version)
                 if positions_key != rebuild_key:
                     rebuild_key = positions_key
                     rooms = [r for r in (frozenset(room_cells(m, (p.x, p.y))) for p in players) if r]
                     if rooms:
-                        anchor = Counter(rooms[::-1]).most_common(1)[0][
-                            0]  # majority room; a tie goes to the last player
+                        anchor = Counter(rooms[::-1]).most_common(1)[0][0]
                         layout_key = (anchor, m.version)
-                        if layout_key != last_layout_key:  # re-unfold only if the anchor room or the map changed
+                        if layout_key != last_layout_key:
                             last_layout_key = layout_key
                             used = build(m, unfold(m, next(iter(anchor)), UNFOLD_DEPTH), unfolded)
                     else:
@@ -561,48 +450,53 @@ def main():
                         copies = [(depth, n, tf.cell((p.x, p.y)))
                                   for n, (room, tf, depth) in enumerate(used) if (p.x, p.y) in room]
                         if copies:
-                            _, _, (cx, cy) = min(copies)  # the copy closest to the anchor room
+                            _, _, (cx, cy) = min(copies)
                             viewers.append(SimpleNamespace(id=p.id, name=p.name, x=cx, y=cy))
             else:
                 used, viewers = [], []
                 rebuild_key = last_layout_key = None
 
+            # ---- Auto-camera for player view ----
             cam_src = viewers or players
             if cam_src:
                 xs = [t.x + 0.5 for t in cam_src]
                 ys = [t.y + 0.5 for t in cam_src]
-                margin = 3  # cells of space around the party
-
+                margin = 3
                 need_w = (max(xs) - min(xs)) + 2 * margin
                 need_h = (max(ys) - min(ys)) + 2 * margin
                 target_size = clamp(min(screen_w / need_w, screen_h / need_h), MIN_SIZE, MAX_SIZE)
 
                 centre_x = (min(xs) + max(xs)) / 2
                 centre_y = (min(ys) + max(ys)) / 2
-                target_cam_x = centre_x * target_size - screen_w / 2  # matches grid_to_screen
+                target_cam_x = centre_x * target_size - screen_w / 2
                 target_cam_y = centre_y * target_size - screen_h / 2
 
-                # smoothing, so the camera glides instead of snapping
                 size += (target_size - size) * 0.1
                 cam_x += (target_cam_x - cam_x) * 0.1
                 cam_y += (target_cam_y - cam_y) * 0.1
-                if abs(target_cam_x - cam_x) < 0.5:  cam_x = target_cam_x
-                if abs(target_cam_y - cam_y) < 0.5:  cam_y = target_cam_y
-                if abs(target_size - size) < 0.5:  size = target_size
+                if abs(target_cam_x - cam_x) < 0.5:
+                    cam_x = target_cam_x
+                if abs(target_cam_y - cam_y) < 0.5:
+                    cam_y = target_cam_y
+                if abs(target_size - size) < 0.5:
+                    size = target_size
 
-        # ---- draw ----
+        # ---- Draw ----
         use_unfolded = mode == "player" and bool(viewers)
         view_map = unfolded if use_unfolded else m
         view_players = viewers if use_unfolded else players
+
         screen.fill(background)
         screen.set_clip(map_rect)
-        drawMap(screen, view_map, cam_x, cam_y, size, show_chunks, terrain_on=True)
+        drawMap(screen, view_map, cam_x, cam_y, size, False, terrain_on=True)
         screen.set_clip(None)
+
         if mode == "dm":
             draw_links(screen, m, cam_x, cam_y, size)
+
         mask = None
-        # --- Tokens ---
         cur_tok = current_token() if mode == "dm" else None
+
         if use_unfolded:
             for token in tokens:
                 for room, tf, depth in used:
@@ -611,42 +505,33 @@ def main():
                     cx, cy = tf.cell((token.x, token.y))
                     if token.faction != Faction.Player and not cell_visible(mask, cx, cy, size, cam_x, cam_y):
                         continue
-                    ghost = copy.copy(token)  # drawn at the unfolded position; the real token is untouched
+                    ghost = copy.copy(token)
                     ghost.x, ghost.y = cx, cy
                     ghost.heading = tf.side(token.heading)
                     ghost.drawToken(screen, size, cam_x, cam_y)
         else:
             for token in tokens:
-                # ---- visibility culling ----
                 if mode == "player":
-                    # Player view: player tokens always show; enemies/neutrals only
-                    # if visible in the shadow mask.
                     if token.faction != Faction.Player:
                         if not cell_visible(mask, token.x, token.y, size, cam_x, cam_y):
                             continue
                 elif mode == "dm":
-                    # DM view: everything shows, but tokens hidden in shadow are
-                    # drawn translucent so the DM knows they're obscured.
                     if mask is not None and not cell_visible(mask, token.x, token.y, size, cam_x, cam_y):
-                        shadow_alpha = 90  # translucent
+                        shadow_alpha = 90
                     else:
                         shadow_alpha = 255
-                else:
-                    shadow_alpha = 255
 
                 sx, sy = token.drawToken(screen, size, cam_x, cam_y)
-                # apply translucency for hidden tokens in DM view
+
                 if shadow_alpha < 255:
                     overlay = pygame.Surface((int(size * 0.7), int(size * 0.7)), pygame.SRCALPHA)
                     overlay.fill((0, 0, 0, 255 - shadow_alpha))
                     screen.blit(overlay, (int(sx - size * 0.35), int(sy - size * 0.35)))
-                # turn / selection highlight rings
+
                 if cur_tok is not None and token.id == cur_tok.id:
-                    pygame.draw.circle(screen, (0, 150, 255), (int(sx), int(sy)),
-                                       int(size * 0.45), 3)
+                    pygame.draw.circle(screen, (0, 150, 255), (int(sx), int(sy)), int(size * 0.45), 3)
                 elif selected is not None and token.id == selected.id:
-                    pygame.draw.circle(screen, (255, 240, 60), (int(sx), int(sy)),
-                                       int(size * 0.45), 3)
+                    pygame.draw.circle(screen, (255, 240, 60), (int(sx), int(sy)), int(size * 0.45), 3)
 
         mask = None
         if show_shadows:
@@ -656,7 +541,6 @@ def main():
                 mask = draw_shadows(screen, view_map, view_players, size, cam_x, cam_y, shadow_alpha=255, scale=1)
 
         if mode == "dm" and selected is not None:
-            # movement range highlight (respects remaining movement budget)
             budget = 9999 if free_move else selected.remaining()
             key = (selected.x, selected.y, budget, m.version)
             if reach_cache is None or reach_cache[0] != key:
@@ -671,21 +555,17 @@ def main():
                 pygame.draw.rect(ov, (90, 200, 90, 70), (sx, sy, size, size))
             screen.blit(ov, (0, 0))
 
-            # path preview to the hovered cell
             if preview_path:
-                pts = [grid_to_screen(x + 0.5, y + 0.5, size, cam_x, cam_y)
-                       for (x, y) in preview_path]
+                pts = [grid_to_screen(x + 0.5, y + 0.5, size, cam_x, cam_y) for (x, y) in preview_path]
                 if len(pts) > 1:
                     pygame.draw.lines(screen, (255, 240, 60), False, pts, 3)
                 for px, py in pts:
                     pygame.draw.circle(screen, (255, 240, 60), (int(px), int(py)), 5, 2)
             if move_target is not None:
-                mx, my = grid_to_screen(move_target[0] + 0.5, move_target[1] + 0.5,
-                                        size, cam_x, cam_y)
+                mx, my = grid_to_screen(move_target[0] + 0.5, move_target[1] + 0.5, size, cam_x, cam_y)
                 pygame.draw.circle(screen, (255, 240, 60), (int(mx), int(my)), 8, 3)
 
-
-        # ---- initiative order bar at the top (initials) ----
+        # ---- Player view: initiative bar ----
         if mode == "player" and players:
             order = turn_order()
             font = pygame.font.Font(None, 26)
@@ -704,15 +584,17 @@ def main():
                 if ox > screen_w - 20:
                     break
 
-        if mode == "dm":
-            manager.update(dt)
-            manager.draw_ui(screen)
+        if mode == "dm" and ui:
+            ui.update(dt)
+            ui.draw(screen)
 
         pygame.display.flip()
         dt = clock.tick(60) / 1000.0
+
+        # Hot-reload map if file changed
         mtime = os.path.getmtime(path)
         if mtime != last_mtime:
-            print("loading")
+            print("loading map")
             m.load(path)
             last_mtime = mtime
 

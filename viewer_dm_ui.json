@@ -1,0 +1,207 @@
+{
+  "container": {
+    "type": "panel",
+    "id": "dm_panel",
+    "rect": [0, 0, 340, 700],
+    "object_id": "#dm_panel",
+    "children": [
+      {
+        "type": "scroll_container",
+        "id": "dm_scroll",
+        "rect": [0, 0, 340, 700],
+        "object_id": "#dm_scroll",
+        "layout_start_y": 0
+      }
+    ]
+  },
+  "elements": [
+    {
+      "type": "text_box",
+      "id": "roster_text",
+      "html_text": "",
+      "rect": [10, 0, 300, 260],
+      "auto_y": true,
+      "margin": 10,
+      "object_id": "#roster_box"
+    },
+    {
+      "type": "label",
+      "id": "sel_label",
+      "text": "Selected: none",
+      "rect": [10, 0, 300, 22],
+      "auto_y": true,
+      "margin": 8,
+      "object_id": "#info_label"
+    },
+    {
+      "type": "label",
+      "id": "stat_label",
+      "text": "",
+      "rect": [10, 0, 300, 60],
+      "auto_y": true,
+      "margin": 2,
+      "object_id": "#info_label"
+    },
+    {
+      "type": "label",
+      "id": "lbl_hp",
+      "text": "HP:",
+      "rect": [10, 0, 60, 24],
+      "auto_y": true,
+      "margin": 10,
+      "object_id": "#field_label"
+    },
+    {
+      "type": "text_entry",
+      "id": "hp_entry",
+      "initial_text": "",
+      "rect": [70, 0, 100, 24],
+      "auto_y": false,
+      "align_with": "lbl_hp"
+    },
+    {
+      "type": "label",
+      "id": "lbl_init",
+      "text": "Init:",
+      "rect": [10, 0, 60, 24],
+      "auto_y": true,
+      "margin": 4,
+      "object_id": "#field_label"
+    },
+    {
+      "type": "text_entry",
+      "id": "init_entry",
+      "initial_text": "",
+      "rect": [70, 0, 100, 24],
+      "auto_y": false,
+      "align_with": "lbl_init"
+    },
+    {
+      "type": "label",
+      "id": "lbl_spd",
+      "text": "Spd:",
+      "rect": [10, 0, 60, 24],
+      "auto_y": true,
+      "margin": 4,
+      "object_id": "#field_label"
+    },
+    {
+      "type": "text_entry",
+      "id": "speed_entry",
+      "initial_text": "",
+      "rect": [70, 0, 100, 24],
+      "auto_y": false,
+      "align_with": "lbl_spd"
+    },
+    {
+      "type": "button",
+      "id": "btn_apply",
+      "text": "Apply",
+      "rect": [180, 0, 140, 24],
+      "auto_y": true,
+      "margin": 4,
+      "action": "apply_stats"
+    },
+    {
+      "type": "button",
+      "id": "btn_new_enemy",
+      "text": "New Enemy",
+      "rect": [10, 0, 200, 30],
+      "auto_y": true,
+      "margin": 12,
+      "action": "new_enemy",
+      "object_id": "#action_button"
+    },
+    {
+      "type": "button",
+      "id": "btn_next_turn",
+      "text": "Next Turn",
+      "rect": [10, 0, 200, 30],
+      "auto_y": true,
+      "margin": 2,
+      "action": "next_turn",
+      "object_id": "#action_button"
+    },
+    {
+      "type": "button",
+      "id": "btn_delete",
+      "text": "Delete Selected",
+      "rect": [10, 0, 200, 30],
+      "auto_y": true,
+      "margin": 2,
+      "action": "delete_selected",
+      "object_id": "#danger_button"
+    },
+    {
+      "type": "label",
+      "id": "new_token_lbl_name",
+      "text": "New token name:",
+      "rect": [10, 0, 200, 20],
+      "auto_y": true,
+      "margin": 10,
+      "visible": false,
+      "object_id": "#field_label"
+    },
+    {
+      "type": "text_entry",
+      "id": "new_token_name",
+      "initial_text": "Goblin",
+      "rect": [10, 0, 200, 24],
+      "auto_y": true,
+      "margin": 2,
+      "visible": false
+    },
+    {
+      "type": "label",
+      "id": "new_token_lbl_faction",
+      "text": "Faction:",
+      "rect": [10, 0, 200, 20],
+      "auto_y": true,
+      "margin": 4,
+      "visible": false,
+      "object_id": "#field_label"
+    },
+    {
+      "type": "drop_down",
+      "id": "new_token_faction",
+      "options": ["Player", "Neutral", "MORAL", "AEGIS", "Whispered", "Monster"],
+      "starting_option": "Monster",
+      "rect": [10, 0, 200, 24],
+      "auto_y": true,
+      "margin": 2,
+      "visible": false,
+      "action": "new_token_faction_changed"
+    },
+    {
+      "type": "button",
+      "id": "btn_new_confirm",
+      "text": "Place on map",
+      "rect": [10, 0, 100, 24],
+      "auto_y": true,
+      "margin": 6,
+      "visible": false,
+      "action": "new_token_confirm",
+      "object_id": "#action_button"
+    },
+    {
+      "type": "button",
+      "id": "btn_new_cancel",
+      "text": "Cancel",
+      "rect": [120, 0, 100, 24],
+      "auto_y": false,
+      "margin": 0,
+      "visible": false,
+      "action": "new_token_cancel"
+    },
+    {
+      "type": "button",
+      "id": "btn_free_move",
+      "text": "Free Move: OFF",
+      "rect": [10, 0, 200, 30],
+      "auto_y": true,
+      "margin": 8,
+      "action": "toggle_free_move",
+      "object_id": "#toggle_button"
+    }
+  ]
+}

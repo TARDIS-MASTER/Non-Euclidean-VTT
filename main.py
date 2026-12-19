@@ -21,11 +21,32 @@ from tkinter import filedialog, messagebox
 # Paths - adjust if your project is elsewhere
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MAP = os.path.join(PROJECT_DIR, "test_map.json")
+SETTINGS_FILE = os.path.join(PROJECT_DIR, "launcher_settings.json")
 
 PYTHON = sys.executable
 EDITOR = os.path.join(PROJECT_DIR, "mapeditor.py")
 DM_VIEWER = os.path.join(PROJECT_DIR, "mapviewer.py")
 TOKENS = os.path.join(PROJECT_DIR, "tokens.json")
+
+
+def load_settings():
+    """Load persistent settings (last selected map)."""
+    import json
+    try:
+        with open(SETTINGS_FILE, 'r') as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_settings(settings):
+    """Save persistent settings."""
+    try:
+        with open(SETTINGS_FILE, 'w') as f:
+            import json
+            json.dump(settings, f)
+    except Exception as e:
+        print(f"Failed to save settings: {e}")
 
 
 def select_map():
@@ -36,7 +57,7 @@ def select_map():
     path = filedialog.askopenfilename(
         title='Select Map File',
         initialdir=PROJECT_DIR,
-        filetypes=[("Map JSON", "*.json"), ("All Files", "*.py")],
+        filetypes=[("Map JSON", "*.json"), ("All Files", "*.*")],
     )
     root.destroy()
     return path if path else None
@@ -57,9 +78,16 @@ def launch_component(script_path, args=None):
 
 def main():
     """Main menu loop."""
-    selected_map = DEFAULT_MAP
-
-    while True:
+    settings = load_settings()
+    selected_map = settings.get("last_map", DEFAULT_MAP)
+    
+    # Ensure the map exists, otherwise fall back to default
+    if not os.path.exists(selected_map):
+        selected_map = DEFAULT_MAP
+    
+    running = True
+    
+    while running:
         # Build menu
         root = tk.Tk()
         root.title("Virtual Tabletop - Main Menu")
@@ -93,6 +121,8 @@ def main():
                 if not chosen:
                     return
                 selected_map = chosen
+                settings["last_map"] = selected_map
+                save_settings(settings)
             launch_component(EDITOR, [selected_map])
 
         def open_dm_view():
@@ -102,6 +132,8 @@ def main():
                 if not chosen:
                     return
                 selected_map = chosen
+                settings["last_map"] = selected_map
+                save_settings(settings)
             launch_component(DM_VIEWER, [selected_map, "dm"])
 
         def open_player_view():
@@ -111,9 +143,19 @@ def main():
                 if not chosen:
                     return
                 selected_map = chosen
+                settings["last_map"] = selected_map
+                save_settings(settings)
             launch_component(DM_VIEWER, [selected_map, "player"])
 
         def exit_app():
+            nonlocal running
+            running = False
+            root.quit()
+            root.destroy()
+
+        def on_close():
+            nonlocal running
+            running = False
             root.quit()
             root.destroy()
 
@@ -164,9 +206,13 @@ def main():
         btn_exit.pack(pady=5, fill="x")
 
         # Handle window close
-        root.protocol("WM_DELETE_WINDOW", exit_app)
+        root.protocol("WM_DELETE_WINDOW", on_close)
 
         root.mainloop()
+        
+        # If running is False, break the loop
+        if not running:
+            break
 
 
 if __name__ == "__main__":
