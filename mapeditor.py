@@ -323,10 +323,14 @@ while running:
                 elif event.button == 3:
                     if link_from is not None:
                         link_from = None  # cancel a half-made link
-                    elif (x, y, s) in m.links:
-                        snapshot()
-                        m.remove_link(x, y, s)
-                        dirty = True
+                    else:
+                        # Check for existing link using new key format
+                        from portals import abs_to_chunk_local
+                        cx, cy, lx, ly = abs_to_chunk_local(x, y)
+                        if (cx, cy, lx, ly, s) in m.links:
+                            snapshot()
+                            m.remove_link(x, y, s)
+                            dirty = True
                     update_status()
             elif event.button in (1, 3):
                 snapshot()                     # one undo step per stroke

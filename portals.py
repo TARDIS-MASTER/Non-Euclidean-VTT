@@ -7,9 +7,43 @@ having come in through B's side `side_b`. A two-way portal is two links.
 import math
 from dataclasses import dataclass
 
+chunksize = 16  # avoid circular import with map.py
+
 
 SIDE_DIR = {"N": (0, -1), "S": (0, 1), "E": (1, 0), "W": (-1, 0)}
 OPPOSITE = {"N": "S", "S": "N", "E": "W", "W": "E"}
+
+
+# ---- Chunk / Local coordinate conversion ----
+def abs_to_chunk_local(x, y):
+    """Convert absolute (x, y) to (chunk_x, chunk_y, local_x, local_y)."""
+    cx, cy = x // chunksize, y // chunksize
+    lx, ly = x % chunksize, y % chunksize
+    return cx, cy, lx, ly
+
+
+def chunk_local_to_abs(cx, cy, lx, ly):
+    """Convert (chunk_x, chunk_y, local_x, local_y) to absolute (x, y)."""
+    return cx * chunksize + lx, cy * chunksize + ly
+
+
+def link_key(x, y, side):
+    """Key for Map.links: (cx, cy, lx, ly, side) from absolute coords."""
+    cx, cy, lx, ly = abs_to_chunk_local(x, y)
+    return (cx, cy, lx, ly, side)
+
+
+def link_key_from_parts(cx, cy, lx, ly, side):
+    """Key for Map.links from chunk/local parts."""
+    return (cx, cy, lx, ly, side)
+
+
+def link_dest(key):
+    """Resolve a link key to absolute (bx, by, bside)."""
+    cx, cy, lx, ly, side = key
+    # This is a placeholder; actual resolution happens in Map.neighbor()
+    # because we need the Map to get the destination chunk/local.
+    raise NotImplementedError("Use Map.neighbor() instead")
 
 def rot(v, r):
     """Rotate a vector r quarter turns clockwise (screen coordinates, y down)."""
@@ -33,11 +67,13 @@ def neighbor(m, x, y, side):
     """Where you end up stepping out of cell (x, y) through `side`.
     Returns (new_x, new_y, heading). Every other piece of code should ask this,
     and never add 1 to coordinates itself."""
-    link = m.links.get((x, y, side))
+    cx, cy, lx, ly = abs_to_chunk_local(x, y)
+    link = m.links.get((cx, cy, lx, ly, side))
     if link is None:
         dx, dy = SIDE_DIR[side]
         return x + dx, y + dy, side
-    bx, by, bside = link
+    bcx, bcy, blx, bly, bside = link
+    bx, by = chunk_local_to_abs(bcx, bcy, blx, bly)
     return bx, by, OPPOSITE[bside]        # you land in B, heading away from the side you came in by
 
 DIR_TO_SIDE = {v: k for k, v in SIDE_DIR.items()}
@@ -92,7 +128,13 @@ class Portal:
 
 if __name__ == "__main__":
     class FakeMap:
-        links = {(5, 5, "E"): (20, 8, "N")}
+        # New format: (cx, cy, lx, ly, side) -> (bcx, bcy, blx, bly, bside)
+        # (5,5) -> chunk (0,0), local (5,5); (20,8) -> chunk (1,0), local (4,8)
+        # Two-way portal needs both directions
+        links = {
+            (0, 0, 5, 5, "E"): (1, 0, 4, 8, "N"),
+            (1, 0, 4, 8, "N"): (0, 0, 5, 5, "E"),
+        }
 
 
     p = Portal((5, 5), "E", (20, 8), "N")
@@ -101,3 +143,8 @@ if __name__ == "__main__":
     print("cell centre beyond the exit -> centre of B:", p.a_to_b((6.5, 5.5)) == (20.5, 8.5))
     print("portal then its reverse is the identity:",
           p.b_to_a().then(Portal((20, 8), "N", (5, 5), "E").b_to_a()) == Transform())
+
+    # Test neighbor with new format
+    m = FakeMap()
+    print("neighbor(5,5,E) ->", neighbor(m, 5, 5, "E"))  # should be (20, 8, "S")
+    print("neighbor(20,8,N) ->", neighbor(m, 20, 8, "N"))  # should be (5, 5, "W")

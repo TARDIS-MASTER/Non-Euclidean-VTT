@@ -10,7 +10,7 @@ import heapq
 import numpy as np
 import json
 import os
-from portals import neighbor
+from portals import neighbor, abs_to_chunk_local, chunk_local_to_abs
 
 from helpers import *
 
@@ -41,7 +41,8 @@ class Map:
         # (chunk_x, chunk_y) -> {"terrain": array, "north": array, "west": array}
         self.chunks = {}
         self.version = 0
-        self.links = {}  # (x, y, side) -> (bx, by, bside); directional, so no reverse entry
+        # (cx, cy, lx, ly, side) -> (bcx, bcy, blx, bly, bside)
+        self.links = {}
     # ---- co ordinates ----
     @staticmethod
     def split(x, y):
@@ -111,7 +112,8 @@ class Map:
         target = self.get_cell(nx, ny)
         if target in blocked:
             return True # void water and wall cells blocked
-        if (x, y, side) in self.links:
+        cx, cy, lx, ly = abs_to_chunk_local(x, y)
+        if (cx, cy, lx, ly, side) in self.links:
             return False # a portal link opens the passage regardless of the edge
         return self.edge_of(x, y, side) in blockededge
 
@@ -320,16 +322,20 @@ class Map:
 
     #--- Portals ---
     def add_link(self, x, y, side, bx, by, bside, two_way=True):
-        self.links[(x, y, side)] = (bx, by, bside)
+        cx, cy, lx, ly = abs_to_chunk_local(x, y)
+        bcx, bcy, blx, bly = abs_to_chunk_local(bx, by)
+        self.links[(cx, cy, lx, ly, side)] = (bcx, bcy, blx, bly, bside)
         if two_way:
-            self.links[(bx, by, bside)] = (x, y, side)
+            self.links[(bcx, bcy, blx, bly, bside)] = (cx, cy, lx, ly, side)
         self.version += 1
 
     def remove_link(self, x, y, side):
-        dest = self.links.pop((x, y, side), None)
+        cx, cy, lx, ly = abs_to_chunk_local(x, y)
+        dest = self.links.pop((cx, cy, lx, ly, side), None)
         if dest is None:
             return
-        if self.links.get(dest) == (x, y, side):  # take the partner too, but only if it points back
+        # dest is (bcx, bcy, blx, bly, bside)
+        if self.links.get(dest) == (cx, cy, lx, ly, side):  # take the partner too, but only if it points back
             del self.links[dest]
         self.version += 1
 
@@ -351,8 +357,12 @@ class Map:
             if empty:
                 continue # dont save empty chunks, waste of space
             data[f"{cx},{cy}"] = {k: v.tolist() for k, v in chunk.items()}
-        writeJsonAtomically(filename, {"chunks": data,
-        "links": [[x, y, s, *dest] for (x, y, s), dest in self.links.items()]})
+        # New format: [cx, cy, lx, ly, side, bcx, bcy, blx, bly, bside] (10 ints)
+        links_data = [
+            [cx, cy, lx, ly, side, *dest]
+            for (cx, cy, lx, ly, side), dest in self.links.items()
+        ]
+        writeJsonAtomically(filename, {"chunks": data, "links": links_data})
 
     def load(self, filename):
 
@@ -369,8 +379,19 @@ class Map:
                 }
 
             self.links = {}
-            for x, y, s, bx, by, bs in raw.get("links", []):
-                self.links[(x, y, s)] = (bx, by, bs)
+            for link in raw.get("links", []):
+                if len(link) == 6:
+                    # Old format: [x, y, side, bx, by, bside] (absolute coords)
+                    x, y, s, bx, by, bs = link
+                    cx, cy, lx, ly = abs_to_chunk_local(x, y)
+                    bcx, bcy, blx, bly = abs_to_chunk_local(bx, by)
+                    self.links[(cx, cy, lx, ly, s)] = (bcx, bcy, blx, bly, bs)
+                elif len(link) == 10:
+                    # New format: [cx, cy, lx, ly, side, bcx, bcy, blx, bly, bside]
+                    cx, cy, lx, ly, s, bcx, bcy, blx, bly, bs = link
+                    self.links[(cx, cy, lx, ly, s)] = (bcx, bcy, blx, bly, bs)
+                else:
+                    print(f"WARNING: Unknown link format length {len(link)}: {link}")
         self.version += 1
 
 

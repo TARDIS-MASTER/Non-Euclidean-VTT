@@ -228,12 +228,18 @@ def draw_shadows(screen, m, players, size, cam_x, cam_y, shadow_alpha=255, scale
 
 
 def draw_links(screen, m, cam_x, cam_y, size):
-    for n, ((x, y, s), (bx, by, bs)) in enumerate(m.links.items()):
+    from portals import chunk_local_to_abs
+    for n, ((cx, cy, lx, ly, s), (bcx, bcy, blx, bly, bs)) in enumerate(m.links.items()):
         colour = LINK_COLOURS[n % len(LINK_COLOURS)]
+        x, y = chunk_local_to_abs(cx, cy, lx, ly)
+        bx, by = chunk_local_to_abs(bcx, bcy, blx, bly)
 
         for cell, side in (((x, y), s), ((bx, by), bs)):          # both doorways
-            back = m.links.get((bx, by, bs)) == (x, y, s)
-            if back and (bx, by, bs) < (x, y, s):
+            # Check if reverse link exists (two-way)
+            # Need to check using chunk/local keys
+            back_key = (bcx, bcy, blx, bly, bs)
+            back = m.links.get(back_key) == (cx, cy, lx, ly, s)
+            if back and back_key < (cx, cy, lx, ly, s):
                 continue
             a, b = side_endpoints(cell, side)
             pygame.draw.line(screen, colour,

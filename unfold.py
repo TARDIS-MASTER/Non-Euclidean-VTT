@@ -1,7 +1,7 @@
 """unfold.py - lay a room, and everything its portals lead to, out in one frame."""
 import math
 from map import void, visionblockingedge, ewall
-from portals import Portal, Transform, SIDE_DIR, OPPOSITE
+from portals import Portal, Transform, SIDE_DIR, OPPOSITE, abs_to_chunk_local
 IDENTITY = Transform()
 
 
@@ -16,7 +16,8 @@ def room_cells(m, start):
             n = (x + dx, y + dy)
             if n in seen or m.isSightBlocked(*n):
                 continue
-            if m.edge_of(x, y, side) in visionblockingedge or (x, y, side) in m.links:
+            cx, cy, lx, ly = abs_to_chunk_local(x, y)
+            if m.edge_of(x, y, side) in visionblockingedge or (cx, cy, lx, ly, side) in m.links:
                 continue
             seen.add(n)
             stack.append(n)
@@ -53,10 +54,12 @@ def unfold(m, anchor_cell, max_depth=2):
             continue
         for (x, y) in room:
             for side in "NSEW":
-                link = m.links.get((x, y, side))
+                cx, cy, lx, ly = abs_to_chunk_local(x, y)
+                link = m.links.get((cx, cy, lx, ly, side))
                 if not link:
                     continue
-                bx, by, bs = link
+                bcx, bcy, blx, bly, bs = link
+                bx, by = bcx * 16 + blx, bcy * 16 + bly  # chunk_local_to_abs inline
                 if m.edge_of(x, y, side) in visionblockingedge:
                     continue  # a wall or closed door on the portal side
                 if m.isSightBlocked(bx, by):
@@ -117,7 +120,8 @@ def build(m, instances, out, max_layers=4):
     for room, tf, depth in used:
         for (x, y) in room:
             for side in "NSEW":
-                if (x, y, side) in m.links:
+                cx, cy, lx, ly = abs_to_chunk_local(x, y)
+                if (cx, cy, lx, ly, side) in m.links:
                     exits.add((tf.cell((x, y)), tf.side(side)))
 
     for (cx, cy), n in owner.items():
