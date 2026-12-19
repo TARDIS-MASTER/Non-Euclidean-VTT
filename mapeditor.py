@@ -13,6 +13,7 @@ from helpers import pickMapFile, saveAsPath, grid_to_screen
 from render import background, drawMap, terrainColours, edgeColours, draw_links
 from stamps import copy_region, paste_stamp, clear_region, TRANSFORMS
 from portals import *
+from tokens import *
 
 w, h = 1000, 600          # window size
 PANEL_W = 200             # map editor panel width
@@ -403,6 +404,10 @@ while running:
     screen.set_clip(map_rect)                  # keep the map out from under the panel
     drawMap(screen, m, cam_x, cam_y, size, show_chunks)
     draw_links(screen, m, cam_x, cam_y, size)
+    tpath = tokens_path(path)
+    tokens = load_tokens(tpath) or []
+    for token in tokens:
+        token.drawToken(screen, size, cam_x, cam_y)
     if mode == "link" and link_from is not None:
         x, y, s = link_from
         a, b = edge_endpoints(x, y, s)

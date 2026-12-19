@@ -28,13 +28,14 @@ class Heading(Enum):
 
 class Token:
     def __init__(self, name, faction, colour, x=0, y=0, heading="S",
-                 hp=0, max_hp=0, initiative=0, speed=6, moved=0, id=None):
+                 hp=10, max_hp=10, initiative=0, speed=6, moved=0, id=None, image=None):
         self.id = id or uuid.uuid4().hex[:8]
         self.name, self.faction, self.colour = name, faction, colour
         self.x, self.y, self.heading = x, y, heading
         self.hp, self.max_hp, self.initiative = hp, max_hp, initiative
         self.speed = speed            # movement cells per turn (30 ft = 6 cells at 5 ft)
         self.moved = moved            # movement cost spent this turn
+        self.image = image
 
     def remaining(self):
         """Movement cost left this turn."""
@@ -80,8 +81,12 @@ class Token:
 
     def drawToken(self, screen, size, cam_x, cam_y):
         sx, sy = grid_to_screen(self.x + 0.5, self.y + 0.5, size, cam_x, cam_y)
-        pygame.draw.circle(screen, self.colour, (sx, sy), size * 0.35)
-        pygame.draw.circle(screen, (0, 0, 0), (sx, sy), size * 0.35, 2)
+        if self.image == None:
+            pygame.draw.circle(screen, self.colour, (sx, sy), size * 0.35)
+            pygame.draw.circle(screen, (0, 0, 0), (sx, sy), size * 0.35, 2)
+        else:
+            pass
+
         dx, dy = SIDE_DIR[self.heading]
         pygame.draw.line(screen, (0, 0, 0), (sx, sy), (sx + dx * size * 0.35, sy + dy * size * 0.35), 3)
         return sx, sy

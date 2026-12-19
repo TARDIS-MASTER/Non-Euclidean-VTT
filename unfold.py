@@ -68,13 +68,15 @@ def unfold(m, anchor_cell, max_depth=2):
 
 
 def build(m, instances, out, max_layers=4):
-    """Fill `out` (a reused Map) with every instance. Returns the instances that fitted."""
     out.chunks = {}
     out.links = {}
     owner, used = {}, []
 
     for n, (room, tf, depth) in enumerate(instances):
-        cells = {tf.cell(c) for c in room}
+        # room is a frozenset of MAIN MAP cells from room_cells()
+        # tf transforms main map cells -> unfolded coordinates
+
+        cells = {tf.cell(c) for c in room}  # unfolded coords for overlap check
 
         layer = 0
         while layer < max_layers:
@@ -85,7 +87,7 @@ def build(m, instances, out, max_layers=4):
                     break
             if not overlap:
                 break
-            layer+=1
+            layer += 1
 
         if layer >= max_layers:
             print(f"room {n} exceeds max layers {max_layers}, skipping")
@@ -96,11 +98,19 @@ def build(m, instances, out, max_layers=4):
 
         used.append((room, tf, depth))
 
-        for c in cells:
-            nx, ny = c
-            out.set_cell(nx, ny, m.get_cell(*c))
+        # FIXED: Copy terrain using main map cells from 'room'
+        for c in room:  # c is MAIN MAP cell (from the room frozenset)
+            nx, ny = tf.cell(c)  # transform to unfolded coords
+            out.set_cell(nx, ny, m.get_cell(*c))  # lookup terrain from MAIN MAP
+
+        # Copy edges - use main map edges at the ORIGINAL cell positions
+        for c in room:
+            nx, ny = tf.cell(c)  # unfolded position
             for side in "NSEW":
-                v = m.edge_of(nx, ny, side)
+                # Get edge from main map at the ORIGINAL cell position
+                # c is main map cell, tf.cell(c) gives unfolded, but we need main map edge
+                # The simplest: use m.edge_of with main map coords
+                v = m.edge_of(*c, side)  # c is main map cell - CORRECT
                 if v:
                     out.set_wall(nx, ny, tf.side(side), v)
     exits = set()  # portal doorways, in the unfolded frame
@@ -128,4 +138,5 @@ def build(m, instances, out, max_layers=4):
                 c = tf.cell(nb)
                 if c not in owner and out.get_cell(*c) == void:
                     out.set_cell(c[0], c[1], m.get_cell(*nb))
+    print(len(used))
     return used

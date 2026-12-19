@@ -82,7 +82,7 @@ def main():
     viewers = []  # one stand-in per player, at their closest copy, in the unfolded frame
     rebuild_key = None
     last_layout_key = None
-    UNFOLD_DEPTH = 2
+    UNFOLD_DEPTH = 4
 
     size = 40
     # Shift the map right so it starts at the panel's right edge (DM only).
