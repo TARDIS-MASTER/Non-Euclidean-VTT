@@ -72,11 +72,11 @@ class UIManager:
                 elem_data["container"] = last_container
                 self.element_data[elem_id] = elem_data
         
-        # After building, update scrollable areas for all scroll containers
-        self._update_scroll_areas()
-        
         # Post-process: align elements with "align_with" attribute
         self._align_elements()
+        
+        # After building, update scrollable areas for all scroll containers
+        self._update_scroll_areas()
         
         return created
     
@@ -86,18 +86,21 @@ class UIManager:
             align_with = elem_data.get("align_with")
             if align_with:
                 target = self.elements.get(align_with)
-                if target:
-                    elem = self.elements.get(elem_id)
-                    if elem:
-                        # Align top with target
-                        elem.rect.y = target.rect.y
-                        # Update layout cursor if needed
-                        if elem_data.get("auto_y", False):
-                            container = elem_data.get("container")
-                            if container:
-                                bottom = elem.rect.bottom + elem_data.get("margin", 4)
-                                if bottom > self._layout_cursors.get(container, 0):
-                                    self._layout_cursors[container] = bottom
+                elem = self.elements.get(elem_id)
+                if target and elem:
+                    # Align tops using container-relative coordinates.
+                    # (elem.rect is absolute screen space and is not what
+                    # pygame_gui uses to position/redraw the element.)
+                    elem.set_relative_position(
+                        (elem.relative_rect.x, target.relative_rect.y)
+                    )
+                    # Update layout cursor if needed
+                    if elem_data.get("auto_y", False):
+                        container = elem_data.get("container")
+                        if container:
+                            bottom = elem.relative_rect.bottom + elem_data.get("margin", 4)
+                            if bottom > self._layout_cursors.get(container, 0):
+                                self._layout_cursors[container] = bottom
     
     def _update_scroll_areas(self):
         """Update scrollable area dimensions for all scroll containers based on content."""

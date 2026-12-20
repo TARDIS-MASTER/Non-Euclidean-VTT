@@ -49,17 +49,26 @@ def save_settings(settings):
         print(f"Failed to save settings: {e}")
 
 
-def select_map():
+def select_map(parent=None, initial=None):
     """Open file dialog to select a map, return path or None."""
-    root = tk.Tk()
-    root.withdraw()
-    root.attributes('-topmost', True)
+    own_root = parent is None
+    if own_root:
+        parent = tk.Tk()
+        parent.withdraw()
+    parent.attributes('-topmost', True)
+    start_dir = PROJECT_DIR
+    if initial:
+        initial_dir = os.path.dirname(os.path.abspath(initial))
+        if os.path.isdir(initial_dir):
+            start_dir = initial_dir
     path = filedialog.askopenfilename(
+        parent=parent,
         title='Select Map File',
-        initialdir=PROJECT_DIR,
+        initialdir=start_dir,
         filetypes=[("Map JSON", "*.json"), ("All Files", "*.*")],
     )
-    root.destroy()
+    if own_root:
+        parent.destroy()
     return path if path else None
 
 
@@ -79,11 +88,11 @@ def launch_component(script_path, args=None):
 def main():
     """Main menu loop."""
     settings = load_settings()
-    selected_map = settings.get("last_map", DEFAULT_MAP)
+    selected_map = settings.get("last_map") or DEFAULT_MAP
     
-    # Ensure the map exists, otherwise fall back to default
+    # Ensure the map exists, otherwise fall back to default (or none if missing)
     if not os.path.exists(selected_map):
-        selected_map = DEFAULT_MAP
+        selected_map = DEFAULT_MAP if os.path.exists(DEFAULT_MAP) else ""
     
     running = True
     
@@ -91,61 +100,61 @@ def main():
         # Build menu
         root = tk.Tk()
         root.title("Virtual Tabletop - Main Menu")
-        root.geometry("400x300")
+        root.geometry("400x400")
         root.resizable(False, False)
         root.attributes('-topmost', True)
 
         # Center the window
         root.update_idletasks()
         width = 400
-        height = 300
+        height = 400
         x = (root.winfo_screenwidth() // 2) - (width // 2)
         y = (root.winfo_screenheight() // 2) - (height // 2)
         root.geometry(f'{width}x{height}+{x}+{y}')
 
+        def map_label_text():
+            name = os.path.basename(selected_map) if selected_map else "none selected"
+            return "Current map: " + name + "\n\nChoose a mode:"
+
         # Instruction label
         lbl = tk.Label(root,
-                       text="Current map: " + os.path.basename(selected_map) + "\n\nChoose a mode:",
+                       text=map_label_text(),
                        font=("Arial", 12),
                        justify="center")
-        lbl.pack(pady=20)
+        lbl.pack(pady=15)
 
         # Buttons frame
         btn_frame = tk.Frame(root)
         btn_frame.pack(expand=True)
 
-        def open_editor():
+        def choose_map():
             nonlocal selected_map
-            if not os.path.exists(selected_map):
-                chosen = select_map()
-                if not chosen:
-                    return
+            chosen = select_map(parent=root, initial=selected_map)
+            if chosen:
                 selected_map = chosen
                 settings["last_map"] = selected_map
                 save_settings(settings)
-            launch_component(EDITOR, [selected_map])
+                lbl.config(text=map_label_text())
+
+        def ensure_map():
+            """Return True if a valid map is selected, prompting for one if needed."""
+            nonlocal selected_map
+            if selected_map and os.path.exists(selected_map):
+                return True
+            choose_map()
+            return bool(selected_map) and os.path.exists(selected_map)
+
+        def open_editor():
+            if ensure_map():
+                launch_component(EDITOR, [selected_map])
 
         def open_dm_view():
-            nonlocal selected_map
-            if not os.path.exists(selected_map):
-                chosen = select_map()
-                if not chosen:
-                    return
-                selected_map = chosen
-                settings["last_map"] = selected_map
-                save_settings(settings)
-            launch_component(DM_VIEWER, [selected_map, "dm"])
+            if ensure_map():
+                launch_component(DM_VIEWER, [selected_map, "dm"])
 
         def open_player_view():
-            nonlocal selected_map
-            if not os.path.exists(selected_map):
-                chosen = select_map()
-                if not chosen:
-                    return
-                selected_map = chosen
-                settings["last_map"] = selected_map
-                save_settings(settings)
-            launch_component(DM_VIEWER, [selected_map, "player"])
+            if ensure_map():
+                launch_component(DM_VIEWER, [selected_map, "player"])
 
         def exit_app():
             nonlocal running
@@ -158,6 +167,17 @@ def main():
             running = False
             root.quit()
             root.destroy()
+
+        # Select Map button
+        btn_select = tk.Button(btn_frame,
+                               text="   Select Map...   ",
+                               width=25,
+                               height=2,
+                               font=("Arial", 10),
+                               command=choose_map,
+                               bg="#6c757d",
+                               fg="white")
+        btn_select.pack(pady=5, fill="x")
 
         # Editor button
         btn_editor = tk.Button(btn_frame,

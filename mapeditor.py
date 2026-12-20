@@ -36,8 +36,13 @@ screen = pygame.display.set_mode((W, H))
 pygame.display.set_caption("Map Editor")
 clock = pygame.time.Clock()
 
-# Load or create map
-path = pickMapFile()
+# Load or create map: prefer the map path passed on the command line (from main.py)
+path = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
+if path and not os.path.exists(path):
+    print(f"Map file not found: {path}")
+    path = None
+if not path:
+    path = pickMapFile()
 if path:
     m.load(path)
 else:

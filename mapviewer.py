@@ -47,7 +47,16 @@ BTN_W = 200
 
 def main():
     print("Getting map")
-    path = pickMapFile()
+    # Use the map passed on the command line (from main.py) instead of asking again
+    if map_path_arg and os.path.exists(map_path_arg):
+        path = map_path_arg
+    else:
+        if map_path_arg:
+            print(f"Map file not found: {map_path_arg}")
+        path = pickMapFile()
+        if not path:
+            print("No map selected, exiting.")
+            return
 
     pygame.init()
     if mode == "player":
