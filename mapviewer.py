@@ -6,18 +6,9 @@ Player mode: fullscreen on second monitor, camera follows the party.
 
 UI is now driven by viewer_dm_ui.json / viewer_player_ui.json via ui_manager.py
 """
-import math
-import os
 import sys
-import tkinter as tk
-from tkinter import filedialog
-
-import pygame
-import pygame_gui
-
 from map import *
-from render import drawMap, draw_shadows, background, tokenColour, draw_links, cell_visible
-from helpers import pickMapFile, grid_to_screen, clamp
+from render import drawMap, draw_shadows, background, draw_links, cell_visible
 from tokens import *
 import copy
 from collections import Counter
@@ -43,6 +34,126 @@ print("mode is", mode, "map:", map_path_arg)
 MIN_SIZE, MAX_SIZE = 16, 100
 PANEL_W = 340
 BTN_W = 200
+
+class Quadrant:
+    """One screen quadrant for player view.
+
+    Tracks a focused token, its own unfolded map, camera position, zoom,
+    and an offscreen surface. Each quadrant renders independently so that
+    shadow calculations and unfoldings are per-quadrant rather than global,
+    avoiding the layering issues that come from folding all tokens into one
+    global unfolding.
+    """
+
+    def __init__(self, rect):
+        self.rect = rect
+        self.surface = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
+        self.focused_token = None
+        self.focused_token_list = []
+        self.unfolded = Map()
+        self.instances = []
+        self.size = 40
+        self.needs_rebuild = True
+        self.rebuild_key = None
+
+
+    def focus_token(self,token):
+        self.focused_token = token
+        self.focused_token_list.append(self.focused_token)
+        self.needs_rebuild = True
+
+    def rebuild_unfolding(self, m, max_depth=4):
+        """Build this quadrant's unfolding from its focused token's room."""
+        if self.focused_token is None:
+            self.instances = []
+            self.unfolded = Map()
+            self.needs_rebuild = False
+            return
+        print("unfolding")
+        start = (self.focused_token.x, self.focused_token.y)
+        room = frozenset(room_cells(m, start))
+        if not room:
+            self.instances = []
+            self.unfolded = Map()
+            self.needs_rebuild = False
+            return
+
+        anchor = next(iter(room))
+        self.instances = build(m, unfold(m, anchor, max_depth), self.unfolded)
+        self.needs_rebuild = False
+
+    def displayed_positions(self, x, y):
+        """Every place a real cell appears in this view, shallowest first."""
+        if not self.instances:
+            return [(x, y)]
+        copies = sorted((depth, n, tf.cell((x, y)))
+                        for n, (room, tf, depth) in enumerate(self.instances)
+                        if (x, y) in room)
+        return [cell for _, _, cell in copies]
+
+    def ghost_at(self, token, x, y):
+        """A copy of a token at a displayed position; the real one doesn't move."""
+        ghost = copy.copy(token)
+        ghost.x, ghost.y = x, y
+        return ghost
+
+    def draw(self, screen, map, tokens, unfold_depth):
+        surface = self.surface
+        surface.fill((0, 0, 0, 0))
+        focus = self.focused_token
+        if focus is None:
+            return
+        latest = {t.id: t for t in tokens or []}
+        self.focused_token = latest.get(self.focused_token.id, self.focused_token)
+        self.focused_token_list = [latest.get(t.id, t) for t in self.focused_token_list]
+        focus = self.focused_token
+
+        key = (focus.x, focus.y, map.version)
+        if self.needs_rebuild:
+            self.rebuild_unfolding(map, unfold_depth)
+            self.rebuild_key = key
+
+
+
+        view_map = self.unfolded if self.instances else map
+
+        viewers = []
+        for t in self.focused_token_list:
+            positions = self.displayed_positions(t.x, t.y)
+            if positions:
+                viewers.append(self.ghost_at(t ,*positions[0]))
+
+        #camera follows the main focused token
+        positions = self.displayed_positions(focus.x, focus.y)
+        if not positions:
+            return
+        fx,fy = positions[0]
+
+        cam_x = fx * self.size - self.rect.width / 2
+        cam_y = fy * self.size - self.rect.height / 2
+
+        #Draw the map with cell culling based on an invisible shadow mask
+        shadow_surface = draw_shadows(surface, view_map, viewers,self.size,cam_x,cam_y,makesurface=True)
+        drawMap(surface, view_map, cam_x,cam_y, self.size, False, True, True, shadow_surface)
+
+        for token in tokens or []:
+            for x, y in self.displayed_positions(token.x, token.y):
+                self.ghost_at(token, x, y).drawToken(surface, self.size, cam_x, cam_y)
+
+        #draw shadows for quadrant
+        draw_shadows(surface,view_map,self.focused_token_list,self.size,cam_x,cam_y,shadow_alpha=255,scale=1.0,makesurface=False)
+
+
+
+        screen.blit(surface, (self.rect.x,self.rect.y))
+        pygame.draw.rect(screen, (200, 200, 200), self.rect, width=3)
+
+
+
+
+
+
+
 
 
 def main():
@@ -95,6 +206,22 @@ def main():
         print(f"loaded {len(tokens)} tokens from {os.path.basename(tpath)}")
 
     players = [t for t in tokens if t.faction == Faction.Player]
+
+    # ---- Quadrants (player mode only) ----
+    quadrants = []
+    if mode == "player":
+        qw, qh = screen_w // 2, screen_h // 2
+        quadrants = [
+            Quadrant(pygame.Rect(0, 0, qw, qh)),
+            Quadrant(pygame.Rect(qw, 0, qw, qh)),
+            Quadrant(pygame.Rect(0, qh, qw, qh)),
+            Quadrant(pygame.Rect(qw, qh, qw, qh)),
+        ]
+        # Assign players to quadrants round-robin
+        for i, p in enumerate(players):
+            quadrants[i % 4].focus_token(p)
+
+
 
     # ---- Portal unfolding (player view only) ----
     unfolded = Map()
@@ -440,30 +567,31 @@ def main():
                     players = [tk for tk in tokens if tk.faction == Faction.Player]
                     last_tmtime = t
 
-            # ---- Unfold rooms for player view ----
-            if players:
-                positions_key = (tuple((p.x, p.y) for p in players), m.version)
-                if positions_key != rebuild_key:
-                    rebuild_key = positions_key
-                    rooms = [r for r in (frozenset(room_cells(m, (p.x, p.y))) for p in players) if r]
-                    if rooms:
-                        anchor = Counter(rooms[::-1]).most_common(1)[0][0]
-                        layout_key = (anchor, m.version)
-                        if layout_key != last_layout_key:
-                            last_layout_key = layout_key
-                            used = build(m, unfold(m, next(iter(anchor)), UNFOLD_DEPTH), unfolded)
-                    else:
-                        used, last_layout_key = [], None
-                    viewers = []
-                    for p in players:
-                        copies = [(depth, n, tf.cell((p.x, p.y)))
-                                  for n, (room, tf, depth) in enumerate(used) if (p.x, p.y) in room]
-                        if copies:
-                            _, _, (cx, cy) = min(copies)
-                            viewers.append(SimpleNamespace(id=p.id, name=p.name, x=cx, y=cy))
-            else:
-                used, viewers = [], []
-                rebuild_key = last_layout_key = None
+
+            # if players:
+            #     for quadrant in quadrants:
+            #         positions_key = (tuple((p.x, p.y) for p in players), m.version)
+            #         if positions_key != rebuild_key:
+            #             rebuild_key = positions_key
+            #             rooms = [r for r in (frozenset(room_cells(m, (p.x, p.y))) for p in players) if r]
+            #             if rooms:
+            #                 anchor = Counter(rooms[::-1]).most_common(1)[0][0]
+            #                 layout_key = (anchor, m.version)
+            #                 if layout_key != last_layout_key:
+            #                     last_layout_key = layout_key
+            #                     used = build(m, unfold(m, next(iter(anchor)), UNFOLD_DEPTH), unfolded)
+            #             else:
+            #                 used, last_layout_key = [], None
+            #             viewers = []
+            #             for p in players:
+            #                 copies = [(depth, n, tf.cell((p.x, p.y)))
+            #                           for n, (room, tf, depth) in enumerate(used) if (p.x, p.y) in room]
+            #                 if copies:
+            #                     _, _, (cx, cy) = min(copies)
+            #                     viewers.append(SimpleNamespace(id=p.id, name=p.name, x=cx, y=cy))
+            # else:
+            #     used, viewers = [], []
+            #     rebuild_key = last_layout_key = None
 
             # ---- Auto-camera for player view ----
             cam_src = viewers or players
@@ -497,40 +625,48 @@ def main():
 
         screen.fill(background)
         screen.set_clip(map_rect)
-        drawMap(screen, view_map, cam_x, cam_y, size, False, terrain_on=True)
+        mask = draw_shadows(screen, view_map, view_players, size, cam_x, cam_y, shadow_alpha=0, scale=1,
+                                   makesurface=True)
+        if mode=="dm":
+            drawMap(screen, view_map, cam_x, cam_y, size, False, terrain_on=True,shadowSurf=None)
+        else:
+            for quadrant in quadrants:
+                quadrant.draw(screen, m, tokens, UNFOLD_DEPTH)
+
         screen.set_clip(None)
 
         if mode == "dm":
             draw_links(screen, m, cam_x, cam_y, size)
 
-        mask = None
         cur_tok = current_token() if mode == "dm" else None
 
         if use_unfolded:
             for token in tokens:
-                for room, tf, depth in used:
-                    if (token.x, token.y) not in room:
-                        continue
-                    cx, cy = tf.cell((token.x, token.y))
-                    if token.faction != Faction.Player and not cell_visible(mask, cx, cy, size, cam_x, cam_y):
-                        continue
-                    ghost = copy.copy(token)
-                    ghost.x, ghost.y = cx, cy
-                    ghost.heading = tf.side(token.heading)
-                    ghost.drawToken(screen, size, cam_x, cam_y)
+                # for room, tf, depth in used:
+                #     if (token.x, token.y) not in room:
+                #         continue
+                #     cx, cy = tf.cell((token.x, token.y))
+                #     if token.faction != Faction.Player and not cell_visible(mask, cx, cy, size, cam_x, cam_y):
+                #         continue
+                #     ghost = copy.copy(token)
+                #     ghost.x, ghost.y = cx, cy
+                #     ghost.heading = tf.side(token.heading)
+                #     ghost.drawToken(screen, size, cam_x, cam_y)
+                pass
         else:
             for token in tokens:
                 if mode == "player":
-                    if token.faction != Faction.Player:
-                        if not cell_visible(mask, token.x, token.y, size, cam_x, cam_y):
-                            continue
+                    # if token.faction != Faction.Player:
+                    #     if not cell_visible(mask, token.x, token.y, size, cam_x, cam_y):
+                    #         continue
+                    pass
                 elif mode == "dm":
                     if mask is not None and not cell_visible(mask, token.x, token.y, size, cam_x, cam_y):
                         shadow_alpha = 90
                     else:
                         shadow_alpha = 255
 
-                sx, sy = token.drawToken(screen, size, cam_x, cam_y)
+                    sx, sy = token.drawToken(screen, size, cam_x, cam_y)
 
                 if shadow_alpha < 255:
                     overlay = pygame.Surface((int(size * 0.7), int(size * 0.7)), pygame.SRCALPHA)
@@ -542,12 +678,10 @@ def main():
                 elif selected is not None and token.id == selected.id:
                     pygame.draw.circle(screen, (255, 240, 60), (int(sx), int(sy)), int(size * 0.45), 3)
 
-        mask = None
+
         if show_shadows:
             if mode == "dm":
-                mask = draw_shadows(screen, view_map, view_players, size, cam_x, cam_y, shadow_alpha=128, scale=1)
-            else:
-                mask = draw_shadows(screen, view_map, view_players, size, cam_x, cam_y, shadow_alpha=255, scale=1)
+                draw_shadows(screen, view_map, view_players, size, cam_x, cam_y, shadow_alpha=128, scale=1)
 
         if mode == "dm" and selected is not None:
             budget = 9999 if free_move else selected.remaining()

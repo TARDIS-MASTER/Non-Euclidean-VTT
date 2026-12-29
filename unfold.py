@@ -75,7 +75,7 @@ def build(m, instances, out, max_layers=4):
     out.links = {}
     owner, used = {}, []
 
-    for n, (room, tf, depth) in enumerate(instances):
+    for n, (room, tf, depth) in enumerate(sorted(instances, key=lambda inst: -inst[2])):  # depth descending: anchor room renders last (on top)
         # room is a frozenset of MAIN MAP cells from room_cells()
         # tf transforms main map cells -> unfolded coordinates
 

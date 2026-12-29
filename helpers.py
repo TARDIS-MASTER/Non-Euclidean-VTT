@@ -10,6 +10,8 @@ from tkinter import filedialog
 import os
 import json
 import time
+import pygame
+
 
 def cross(ax, ay, bx, by):
     return ax * by - ay * bx
@@ -116,3 +118,15 @@ def runs(positions):
         prev = p
     out.append((start, prev + 1))      # close the last run
     return out
+
+
+SIDE_POINTS = {"N": (0.5, 0.1), "S": (0.5, 0.9),
+               "W": (0.1, 0.5), "E": (0.9, 0.5)}
+
+def side_visible(mask, x, y, side, size, cam_x, cam_y):
+    ox, oy = SIDE_POINTS[side]
+    px = int((x + ox) * size - cam_x)
+    py = int((y + oy) * size - cam_y)
+    if not mask.get_rect().collidepoint(px, py):
+        return False
+    return is_lit(mask.get_at((px, py)))   # depends on how your mask is drawn
