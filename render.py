@@ -73,6 +73,16 @@ def drawMap(screen, m, cam_x, cam_y, size, show_chunks, terrain_on=True, edges_o
             return False
         return shadowSurf.get_at((int(px), int(py))).a < 128
 
+    def side_lit(x, y, vertical):
+        along = (2, size // 2, size - 3)
+        across = (-(size - 3), -4, 4, size - 3)
+        for a in along:
+            for c in across:
+                px, py = (x + c, y + a) if vertical else (x + a, y + c)
+                if lit(px, py):
+                    return True
+        return False
+
     for (cx,cy), chunk in m.chunks.items():
         terrain = chunk['terrain']
         north = chunk['north']
@@ -96,43 +106,32 @@ def drawMap(screen, m, cam_x, cam_y, size, show_chunks, terrain_on=True, edges_o
                 if sx > w or sy > h or sx + size < 0 or sy + size < 0:
                     continue
 
-                if shadowSurf is not None:
+                hidden = False
+                if shadowSurf is not None and int(terrain[ly, lx]) != void:
+                    if size >= 4:
+                        hidden = not (lit(sx + 2, sy + 2) or
+                                      lit(sx + size - 3, sy + 2) or
+                                      lit(sx + 2, sy + size - 3) or
+                                      lit(sx + size - 3, sy + size - 3))
+                    else:
+                        hidden = not lit(sx + size // 2, sy + size // 2)
+
+                if terrain_on and not hidden:
                     t = int(terrain[ly, lx])
                     if t != void:
-                        mw, mh = shadowSurf.get_size()
-
-                        def corner_shadowed(px, py):
-                            if px < 0 or py < 0 or px >= mw or py >= mh:
-                                return True  # treat out-of-bounds as shadowed (skip it)
-                            return shadowSurf.get_at((int(px), int(py))).a >= 128
-
-
-
-                        if size >= 4:
-                            if (corner_shadowed(sx + 2, sy + 2) and
-                                    corner_shadowed(sx + size - 3, sy + 2) and
-                                    corner_shadowed(sx + 2, sy + size - 3) and
-                                    corner_shadowed(sx + size - 3,sy + size - 3)):
-                                continue
-                        else:
-                            # Tiny cell: fall back to center check
-                            if corner_shadowed(sx + size // 2, sy + size // 2):
-                                continue
-                if terrain_on:
-                    t = int(terrain[ly,lx])
-                    if t != void:
-                        pygame.draw.rect(screen, terrainColours.get(t, (255,0,255)), (sx,sy,size,size))
-                        pygame.draw.rect(screen,gridLine, (sx,sy,size,size),1)
+                        pygame.draw.rect(screen, terrainColours.get(t, (255, 0, 255)), (sx, sy, size, size))
+                        pygame.draw.rect(screen, gridLine, (sx, sy, size, size), 1)
 
                 if edges_on:
+                    half, off = size // 2, 4
 
-                    n = int(north[ly,lx])
-                    if n:
-                        pygame.draw.line(screen, edgeColours.get(n, (255,0,255)), (sx,sy), (sx + size, sy),5)
-                    wv = int(west[ly,lx])
-                    if wv:
-                        pygame.draw.line(screen,edgeColours.get(wv, (255,0,255)), (sx,sy), (sx , sy + size),5)
+                    n = int(north[ly, lx])
+                    if n and side_lit(sx, sy, vertical=False):
+                        pygame.draw.line(screen, edgeColours.get(n, (255, 0, 255)), (sx, sy), (sx + size, sy), 5)
 
+                    wv = int(west[ly, lx])
+                    if wv and side_lit(sx, sy, vertical=True):
+                        pygame.draw.line(screen, edgeColours.get(wv, (255, 0, 255)), (sx, sy), (sx, sy + size), 5)
         if show_chunks:
             r = (cx * chunksize * size - cam_x, cy * chunksize * size - cam_y,
                  chunksize*size, chunksize*size)

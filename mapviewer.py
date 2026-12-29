@@ -45,7 +45,7 @@ class Quadrant:
     global unfolding.
     """
 
-    def __init__(self, rect):
+    def __init__(self, rect,mappath):
         self.rect = rect
         self.surface = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
         self.focused_token = None
@@ -55,6 +55,10 @@ class Quadrant:
         self.size = 40
         self.needs_rebuild = True
         self.rebuild_key = None
+        self.debug = None
+        self.mappath = mappath
+
+
 
 
     def focus_token(self,token):
@@ -79,7 +83,10 @@ class Quadrant:
             return
 
         anchor = next(iter(room))
+        print(f"quadrant {self.rect.topleft}: token {start}, "
+              f"room {min(room)}, {len(room)} cells, map v{m.version}")
         self.instances = build(m, unfold(m, anchor, max_depth), self.unfolded)
+        print("   built (room, depth):", [(min(r), d) for r, tf, d in self.instances])
         self.needs_rebuild = False
 
     def displayed_positions(self, x, y):
@@ -108,8 +115,9 @@ class Quadrant:
         self.focused_token_list = [latest.get(t.id, t) for t in self.focused_token_list]
         focus = self.focused_token
 
+
         key = (focus.x, focus.y, map.version)
-        if self.needs_rebuild:
+        if self.needs_rebuild or key != self.rebuild_key:
             self.rebuild_unfolding(map, unfold_depth)
             self.rebuild_key = key
 
@@ -143,8 +151,10 @@ class Quadrant:
         #draw shadows for quadrant
         draw_shadows(surface,view_map,self.focused_token_list,self.size,cam_x,cam_y,shadow_alpha=255,scale=1.0,makesurface=False)
 
-
-
+        info = (focus.x, focus.y, map.version, id(map), id(focus))
+        if info != self.debug:
+            self.debug = info
+            print("x, y, version, map, token:", info)
         screen.blit(surface, (self.rect.x,self.rect.y))
         pygame.draw.rect(screen, (200, 200, 200), self.rect, width=3)
 
@@ -212,10 +222,10 @@ def main():
     if mode == "player":
         qw, qh = screen_w // 2, screen_h // 2
         quadrants = [
-            Quadrant(pygame.Rect(0, 0, qw, qh)),
-            Quadrant(pygame.Rect(qw, 0, qw, qh)),
-            Quadrant(pygame.Rect(0, qh, qw, qh)),
-            Quadrant(pygame.Rect(qw, qh, qw, qh)),
+            Quadrant(pygame.Rect(0, 0, qw, qh),path),
+            Quadrant(pygame.Rect(qw, 0, qw, qh),path),
+            Quadrant(pygame.Rect(0, qh, qw, qh),path),
+            Quadrant(pygame.Rect(qw, qh, qw, qh),path),
         ]
         # Assign players to quadrants round-robin
         for i, p in enumerate(players):
@@ -627,6 +637,19 @@ def main():
         screen.set_clip(map_rect)
         mask = draw_shadows(screen, view_map, view_players, size, cam_x, cam_y, shadow_alpha=0, scale=1,
                                    makesurface=True)
+
+        mtime = os.path.getmtime(path)
+        if mtime != last_mtime:
+            print("loading map")
+            try:
+                m.load(path)
+            except (OSError, ValueError):
+                pass  # half-saved file: retry next frame
+            else:
+                last_mtime = mtime
+                for q in quadrants:
+                    q.needs_rebuild = True
+
         if mode=="dm":
             drawMap(screen, view_map, cam_x, cam_y, size, False, terrain_on=True,shadowSurf=None)
         else:
@@ -734,12 +757,6 @@ def main():
         pygame.display.flip()
         dt = clock.tick(60) / 1000.0
 
-        # Hot-reload map if file changed
-        mtime = os.path.getmtime(path)
-        if mtime != last_mtime:
-            print("loading map")
-            m.load(path)
-            last_mtime = mtime
 
     pygame.quit()
 
