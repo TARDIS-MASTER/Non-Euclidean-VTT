@@ -132,6 +132,7 @@ def drawMap(screen, m, cam_x, cam_y, size, show_chunks, terrain_on=True, edges_o
                     wv = int(west[ly, lx])
                     if wv and side_lit(sx, sy, vertical=True):
                         pygame.draw.line(screen, edgeColours.get(wv, (255, 0, 255)), (sx, sy), (sx, sy + size), 5)
+                    
         if show_chunks:
             r = (cx * chunksize * size - cam_x, cy * chunksize * size - cam_y,
                  chunksize*size, chunksize*size)

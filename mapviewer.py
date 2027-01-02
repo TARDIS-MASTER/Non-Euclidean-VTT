@@ -68,26 +68,18 @@ class Quadrant:
 
     def rebuild_unfolding(self, m, max_depth=4):
         """Build this quadrant's unfolding from its focused token's room."""
-        if self.focused_token is None:
+        self.needs_rebuild = False
+        token = self.focused_token
+        start = (token.x, token.y) if token is not None else None
+
+        if start is None or not room_cells(m, start):
             self.instances = []
             self.unfolded = Map()
-            self.needs_rebuild = False
-            return
-        print("unfolding")
-        start = (self.focused_token.x, self.focused_token.y)
-        room = frozenset(room_cells(m, start))
-        if not room:
-            self.instances = []
-            self.unfolded = Map()
-            self.needs_rebuild = False
             return
 
-        anchor = next(iter(room))
-        print(f"quadrant {self.rect.topleft}: token {start}, "
-              f"room {min(room)}, {len(room)} cells, map v{m.version}")
-        self.instances = build(m, unfold(m, anchor, max_depth), self.unfolded)
-        print("   built (room, depth):", [(min(r), d) for r, tf, d in self.instances])
-        self.needs_rebuild = False
+        paths = {}
+        found = unfold(m, start, max_depth, viewer=start, paths=paths)
+        self.instances = build(m, found, self.unfolded, paths, start)
 
     def displayed_positions(self, x, y):
         """Every place a real cell appears in this view, shallowest first."""
